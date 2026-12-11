@@ -1,0 +1,595 @@
+'use strict';
+/* Retro Santa Tracker
+ * Map: Web-Mercator world, rasterized at low resolution and scaled up for a chunky pixel look.
+ * World coordinates: x,y in [0,1] (x wraps). cam.s = world width in device pixels.
+ * URL options: ?demo        play the whole night in about 4 minutes (loops)
+ *              ?time=ISO    pretend it's this moment, e.g. ?time=2026-12-25T06:30:00Z
+ *              ?speed=N     run the clock N times faster (with ?time)
+ */
+
+const NORTH_POLE = { lat: 72, lon: -160 };
+const LAT_TOP = 82, LAT_BOT = -64;
+const DEPART_LEAD = 45 * 60e3;   // leaves the pole 45 min before the first stop
+const RETURN_TIME = 60 * 60e3;   // flight home after the last stop
+const MAX_DWELL = 4 * 60e3;
+
+const $ = id => document.getElementById(id);
+const canvas = $('map'), ctx = canvas.getContext('2d');
+const base = document.createElement('canvas'), bctx = base.getContext('2d');
+const mask = document.createElement('canvas'), mctx = mask.getContext('2d', { willReadFrequently: true });
+const bord = document.createElement('canvas'), dctx = bord.getContext('2d', { willReadFrequently: true });
+
+let W = 0, H = 0, B = 4, DPR = 1;
+const cam = { x: 0.5, y: 0.4, s: 1000 };
+let view = { k: 1, ox: 0, oy: 0 }, baseKey = '';
+let world = null, stops = [], legs = [];
+let follow = false, anim = null;
+let home = null;
+let fontPx = 8;
+
+const merc = (lat, lon) => {
+  lat = Math.max(-85, Math.min(85, lat));
+  return [(lon + 180) / 360, 0.5 - Math.log(Math.tan(Math.PI / 4 + lat * Math.PI / 360)) / (2 * Math.PI)];
+};
+const Y_TOP = merc(LAT_TOP, 0)[1], Y_BOT = merc(LAT_BOT, 0)[1];
+
+/* ---------------- clock ---------------- */
+const params = new URLSearchParams(location.search);
+const realStart = Date.now();
+let simStart = realStart, speed = 1, demo = false, demoSpan = 0, demoFrom = 0;
+function simNow() {
+  const el = Date.now() - realStart;
+  if (demo) return demoFrom + ((el * speed) % demoSpan);
+  return simStart + el * speed;
+}
+
+/* ---------------- data ---------------- */
+function decodeRings(list, Q) {
+  return list.map(rings => {
+    let bx0 = 1e9, by0 = 1e9, bx1 = -1e9, by1 = -1e9;
+    const rs = rings.map(d => {
+      const a = new Float64Array(d.length); let x = 0, y = 0;
+      for (let i = 0; i < d.length; i += 2) {
+        x += d[i]; y += d[i + 1]; a[i] = x / Q; a[i + 1] = y / Q;
+        if (a[i] < bx0) bx0 = a[i]; if (a[i] > bx1) bx1 = a[i];
+        if (a[i + 1] < by0) by0 = a[i + 1]; if (a[i + 1] > by1) by1 = a[i + 1];
+      }
+      return a;
+    });
+    // Keep every polygon's left edge inside [0,1) so the wrap-around loop finds it.
+    const sh = -Math.floor(bx0);
+    if (sh) { for (const a of rs) for (let i = 0; i < a.length; i += 2) a[i] += sh; bx0 += sh; bx1 += sh; }
+    return { rings: rs, bx0, by0, bx1, by1 };
+  });
+}
+const decodeLines = (list, Q) => decodeRings(list.map(l => [l]), Q);
+
+function seasonOffset(now) {
+  // Route times are stored for 2026. Shift them to this season's Christmas.
+  const d = new Date(now);
+  let y = d.getUTCFullYear();
+  if (d.getUTCMonth() < 6) y -= 1;
+  return Date.UTC(y, 11, 25) - Date.UTC(2026, 11, 25);
+}
+
+function buildLegs(route, now) {
+  const off = seasonOffset(now);
+  stops = route.map(c => {
+    const [x, y] = merc(c.lat, c.lon);
+    return { ...c, T: Date.parse(c.utc) + off, x, y, label: c.name, sprite: c.landmark ? LANDMARK_SPRITE[c.landmark] : null };
+  });
+  let total = 0;
+  for (let i = 0; i < stops.length; i++) {
+    // Each city stands for its whole region: a believable, steady chunk of presents per stop.
+    total += 12e6 + (hash(i + 7, 2026) % 18000) * 1000 + (hash(i, 99) % 1000) * 37;
+    stops[i].presents = total;
+    const gap = i + 1 < stops.length ? stops[i + 1].T - stops[i].T : MAX_DWELL * 2;
+    stops[i].L = stops[i].T + Math.min(MAX_DWELL, gap * 0.35);
+  }
+  const [px, py] = merc(NORTH_POLE.lat, NORTH_POLE.lon);
+  const pole = { lat: NORTH_POLE.lat, lon: NORTH_POLE.lon, x: px, y: py };
+  legs = { depart: stops[0].T - DEPART_LEAD, back: stops[stops.length - 1].L + RETURN_TIME, pole };
+}
+
+/* Where Santa is at time t. */
+function santa(t) {
+  const P = legs.pole, N = stops.length;
+  const fly = (A, Bp, f, from, to) => {
+    let dl = ((Bp.lon - A.lon + 540) % 360) - 180;
+    const lon = A.lon + dl * f, lat = A.lat + (Bp.lat - A.lat) * f;
+    return { lat, lon, dir: dl < -0.01 ? -1 : dl > 0.01 ? 1 : 0, from, to };
+  };
+  if (t < legs.depart) return { mode: 'pole', lat: P.lat, lon: P.lon, dir: -1, visited: 0 };
+  if (t < stops[0].T) {
+    const s = fly(P, stops[0], (t - legs.depart) / DEPART_LEAD, null, 0);
+    return { ...s, mode: 'takeoff', visited: 0 };
+  }
+  for (let i = 0; i < N; i++) {
+    const S = stops[i];
+    if (t < S.L) return { mode: 'deliver', lat: S.lat, lon: S.lon, dir: -1, at: i, visited: i + 1 };
+    if (i + 1 < N && t < stops[i + 1].T) {
+      const s = fly(S, stops[i + 1], (t - S.L) / (stops[i + 1].T - S.L), i, i + 1);
+      return { ...s, mode: 'fly', visited: i + 1 };
+    }
+  }
+  const last = stops[N - 1];
+  if (t < legs.back) {
+    const s = fly(last, P, (t - last.L) / RETURN_TIME, N - 1, null);
+    return { ...s, mode: 'return', visited: N };
+  }
+  return { mode: 'done', lat: P.lat, lon: P.lon, dir: -1, visited: N };
+}
+
+/* ---------------- camera ---------------- */
+const sMin = () => W * 0.9;
+const sMax = () => 120000 * DPR;
+function clampCam() {
+  cam.s = Math.max(sMin(), Math.min(sMax(), cam.s));
+  cam.x = ((cam.x % 1) + 1) % 1;
+  const hh = H / 2 / cam.s;
+  if (Y_BOT - Y_TOP <= hh * 2) cam.y = (Y_TOP + Y_BOT) / 2;
+  else cam.y = Math.max(Y_TOP + hh, Math.min(Y_BOT - hh, cam.y));
+}
+function worldView() {
+  // Landscape: the whole world fits across. Portrait (phones): zoom in a bit and center on Santa.
+  const s = Math.max(W, Math.min(H * 0.55, W * 2));
+  let x = 0.5;
+  if (s > W * 1.05 && lastSt) x = merc(lastSt.lat, lastSt.lon)[0];
+  return { x, y: merc(78, 0)[1] + H / 2 / s, s };
+}
+function flyTo(target, dur = 1200) {
+  const dx = ((target.x - cam.x + 1.5) % 1) - 0.5;
+  anim = { x0: cam.x, y0: cam.y, l0: Math.log(cam.s), dx, y1: target.y, l1: Math.log(target.s), t0: performance.now(), dur };
+}
+function stepAnim(now) {
+  if (!anim) return;
+  let f = Math.min(1, (now - anim.t0) / anim.dur);
+  const e = f < 0.5 ? 2 * f * f : 1 - Math.pow(-2 * f + 2, 2) / 2;
+  cam.x = anim.x0 + anim.dx * e;
+  cam.y = anim.y0 + (anim.y1 - anim.y0) * e;
+  cam.s = Math.exp(anim.l0 + (anim.l1 - anim.l0) * e);
+  if (f >= 1) { const then = anim.then; anim = null; if (then) then(); }
+}
+function zoomAt(factor, sx, sy) {
+  anim = null;
+  const wx = cam.x + (sx - W / 2) / cam.s, wy = cam.y + (sy - H / 2) / cam.s;
+  const s0 = cam.s;
+  cam.s = Math.max(sMin(), Math.min(sMax(), cam.s * factor));
+  if (follow) { clampCam(); return; }
+  cam.x = wx - (sx - W / 2) / cam.s;
+  cam.y = wy - (sy - H / 2) / cam.s;
+  if (cam.s === s0) return;
+  clampCam();
+}
+
+/* ---------------- base map ---------------- */
+const hex = h => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+const C = Object.fromEntries(Object.entries(PAL).map(([k, v]) => [k, hex(v)]));
+const BIOME = {
+  grass:  { base: C.e, tex: C.l, edge: C.t, border: C.t },
+  taiga:  { base: C.t, tex: C.e, edge: C.D, border: C.D },
+  snow:   { base: C.w, tex: C.g, edge: C.g, border: C.G },
+  desert: { base: C.y, tex: C.o, edge: C.o, border: C.m },
+};
+const DESERTS = [
+  [15, 32, -16, 33], [13, 32, 33, 60], [25, 36, 50, 70], [37, 46, 88, 112], [36, 42, 76, 90],
+  [-31, -19, 117, 142], [31, 37.5, -117, -108], [-27, -17, -71, -68], [-27, -20, 15, 24], [39, 46, 52, 66],
+];
+function hash(x, y) {
+  let n = Math.imul(x, 374761393) + Math.imul(y, 668265263);
+  n = Math.imul(n ^ (n >>> 13), 1274126177);
+  return (n ^ (n >>> 16)) >>> 0;
+}
+function biomeAt(lat, lon) {
+  const j = (hash(Math.floor(lon * 1.3) + 9999, Math.floor(lat * 1.3) + 9999) % 1000) / 1000 * 3 - 1.5;
+  const la = lat + j, lo = lon + j;
+  if (la > 69 || la < -58) return BIOME.snow;
+  if (lat > 59 && lon > -74 && lon < -11 && !(lat < 67 && lon > -25)) return BIOME.snow; // Greenland
+  if (la > 55) return BIOME.taiga;
+  for (const d of DESERTS) if (la > d[0] && la < d[1] && lo > d[2] && lo < d[3]) return BIOME.desert;
+  return BIOME.grass;
+}
+
+function tracePolys(c, polys, k, ox, oy, bw, bh, fill) {
+  const x0 = ox / k, x1 = (ox + bw) / k, y0 = oy / k, y1 = (oy + bh) / k;
+  for (let wrap = Math.floor(x0) - 1; wrap <= Math.floor(x1); wrap++) {
+    for (const P of polys) {
+      if (P.bx1 + wrap < x0 || P.bx0 + wrap > x1 || P.by1 < y0 || P.by0 > y1) continue;
+      c.beginPath();
+      for (const r of P.rings) {
+        for (let i = 0; i < r.length; i += 2) {
+          const X = (r[i] + wrap) * k - ox, Y = r[i + 1] * k - oy;
+          if (i) c.lineTo(X, Y); else c.moveTo(X, Y);
+        }
+        if (fill) c.closePath();
+      }
+      if (fill) c.fill('evenodd'); else c.stroke();
+    }
+  }
+}
+
+function renderBase() {
+  const bw = base.width, bh = base.height, k = cam.s / B;
+  const ox = Math.round(cam.x * k - bw / 2), oy = Math.round(cam.y * k - bh / 2);
+  const key = `${bw},${bh},${k.toFixed(4)},${ox},${oy}`;
+  if (key === baseKey) return;
+  baseKey = key; view = { k, ox, oy };
+
+  mctx.fillStyle = '#000'; mctx.fillRect(0, 0, bw, bh);
+  mctx.fillStyle = '#fff';
+  tracePolys(mctx, cam.s > 7000 * DPR ? world.land50 : world.land110, k, ox, oy, bw, bh, true);
+
+  dctx.clearRect(0, 0, bw, bh);
+  dctx.strokeStyle = '#fff'; dctx.lineWidth = 1;
+  if (cam.s > 1400 * DPR) tracePolys(dctx, world.borders, k, ox, oy, bw, bh, false);
+  if (cam.s > 3500 * DPR) tracePolys(dctx, world.states, k, ox, oy, bw, bh, false);
+
+  const L = mctx.getImageData(0, 0, bw, bh).data, Bd = dctx.getImageData(0, 0, bw, bh).data;
+  const out = bctx.createImageData(bw, bh), o = out.data;
+  const land = new Uint8Array(bw * bh);
+  for (let i = 0; i < land.length; i++) land[i] = L[i * 4] > 127 ? 1 : 0;
+  const lat = new Float32Array(bh), lon = new Float32Array(bw);
+  for (let y = 0; y < bh; y++) { const yw = (y + oy + 0.5) / k; lat[y] = Math.atan(Math.sinh(Math.PI * (1 - 2 * yw))) * 180 / Math.PI; }
+  for (let x = 0; x < bw; x++) { const xw = (x + ox + 0.5) / k; lon[x] = (((xw % 1) + 1) % 1) * 360 - 180; }
+  const deep = C.d, shallow = C.b, wave = C.b, foam = C.c;
+  for (let y = 0; y < bh; y++) {
+    const gy = y + oy;
+    for (let x = 0; x < bw; x++) {
+      const i = y * bw + x, gx = x + ox;
+      const L0 = land[i];
+      const up = y > 0 ? land[i - bw] : L0, dn = y < bh - 1 ? land[i + bw] : L0;
+      const lf = x > 0 ? land[i - 1] : L0, rt = x < bw - 1 ? land[i + 1] : L0;
+      let col;
+      if (L0) {
+        const bio = biomeAt(lat[y], lon[x]);
+        if (!(up && dn && lf && rt)) col = bio.edge;
+        else if (Bd[i * 4 + 3] > 90) col = bio.border;
+        else col = (hash(gx, gy) % 23 === 0) ? bio.tex : bio.base;
+      } else {
+        if (up || dn || lf || rt) col = foam;
+        else {
+          const near = (y > 1 && land[i - 2 * bw]) || (y < bh - 2 && land[i + 2 * bw]) || (x > 1 && land[i - 2]) || (x < bw - 2 && land[i + 2]);
+          if (near) col = shallow;
+          else {
+            const row = Math.floor(gy / 7), m = (gx + row * 11) % 19;
+            col = (gy % 7 === 0 && (m === 0 || m === 1 || m === 2) && hash(Math.floor(gx / 19), row) % 3 === 0) ? wave : deep;
+          }
+        }
+      }
+      const q = i * 4; o[q] = col[0]; o[q + 1] = col[1]; o[q + 2] = col[2]; o[q + 3] = 255;
+    }
+  }
+  bctx.putImageData(out, 0, 0);
+}
+
+/* ---------------- overlays ---------------- */
+const spr = {}, sprFlip = {};
+function sprite(name, rows, flip) {
+  const cache = flip ? sprFlip : spr;
+  if (!cache[name]) cache[name] = buildSprite(rows, flip);
+  return cache[name];
+}
+// World point -> screen device pixels, snapped to the block grid, nearest wrapped copy.
+function scr(x, y) {
+  x += Math.round(cam.x - x);
+  return [Math.round(x * view.k - view.ox) * B, Math.round(y * view.k - view.oy) * B];
+}
+function drawSpr(cv, sx, sy, sc, anchor = 'bottom') {
+  const w = cv.width * B * sc, h = cv.height * B * sc;
+  let x = sx - Math.round(cv.width * sc / 2) * B, y = anchor === 'bottom' ? sy - h + B * sc : sy - Math.round(cv.height * sc / 2) * B;
+  ctx.drawImage(cv, x, y, w, h);
+  return [x, y, w, h];
+}
+const boxes = [];
+const hits = (b) => boxes.some(a => b[0] < a[0] + a[2] && b[0] + b[2] > a[0] && b[1] < a[1] + a[3] && b[1] + b[3] > a[1]);
+function label(text, sx, sy, color = '#f4f4f4', force = false) {
+  ctx.font = `${fontPx}px PressStart, monospace`;
+  const w = Math.ceil(ctx.measureText(text).width), h = fontPx;
+  const x = Math.round(sx - w / 2), y = Math.round(sy);
+  const box = [x - 4, y - 4, w + 8, h + 8];
+  if (!force && hits(box)) return false;
+  boxes.push(box);
+  ctx.fillStyle = 'rgba(26,28,44,0.85)';
+  ctx.fillRect(box[0], box[1], box[2], box[3]);
+  ctx.fillStyle = color; ctx.textBaseline = 'top';
+  ctx.fillText(text, x, y);
+  return true;
+}
+
+function dotted(ax, ay, bx, by, color, step) {
+  // Clip the segment to the screen, then draw a block every `step` blocks.
+  let t0 = 0, t1 = 1; const dx = bx - ax, dy = by - ay, m = 40;
+  const clip = (p, q) => { if (p === 0) return q >= 0; const r = q / p; if (p < 0) { if (r > t1) return false; if (r > t0) t0 = r; } else { if (r < t0) return false; if (r < t1) t1 = r; } return true; };
+  if (!(clip(-dx, ax + m) && clip(dx, W + m - ax) && clip(-dy, ay + m) && clip(dy, H + m - ay))) return;
+  const len = Math.hypot(dx, dy); if (len < 1) return;
+  const spacing = B * step;
+  ctx.fillStyle = color;
+  const start = Math.ceil(t0 * len / spacing), end = Math.floor(t1 * len / spacing);
+  for (let n = start; n <= end; n++) {
+    const f = n * spacing / len;
+    const px = Math.floor((ax + dx * f) / B) * B, py = Math.floor((ay + dy * f) / B) * B;
+    ctx.fillRect(px, py, B, B);
+  }
+}
+function legScreen(A, Bp) {
+  // Screen endpoints for a flight from A to Bp, unwrapping across the date line.
+  const dl = ((Bp.lon - A.lon + 540) % 360) - 180;
+  const a = scr(A.x, A.y);
+  const bx = a[0] + (dl / 360) * cam.s, b = scr(Bp.x, Bp.y);
+  return [a[0], a[1], Math.round(bx / B) * B, b[1]];
+}
+
+const flakes = Array.from({ length: 70 }, () => ({ x: Math.random(), y: Math.random(), v: 0.02 + Math.random() * 0.04, d: Math.random() * 6 }));
+
+function drawOverlays(t, now) {
+  boxes.length = 0;
+  const st = santa(t);
+  const zoomed = cam.s / W;
+  const sc = zoomed > 6 ? 2 : 1;
+
+  // Trail behind Santa
+  const trail = '#ffcd75';
+  if (st.mode !== 'pole') {
+    const pts = [legs.pole, ...stops.slice(0, st.visited)];
+    for (let i = 0; i + 1 < pts.length; i++) { const s = legScreen(pts[i], pts[i + 1]); dotted(s[0], s[1], s[2], s[3], trail, 3); }
+    const lastP = st.mode === 'done' ? null : pts[pts.length - 1];
+    if (lastP && st.mode !== 'deliver') {
+      const [x, y] = merc(st.lat, st.lon);
+      const s = legScreen(lastP, { ...st, x, y }); dotted(s[0], s[1], s[2], s[3], trail, 3);
+    }
+    if (st.mode === 'done') { const s = legScreen(stops[stops.length - 1], legs.pole); dotted(s[0], s[1], s[2], s[3], trail, 3); }
+  }
+
+  // Reserve space for the pole, the house and Santa so nothing covers them
+  const [npx, npy] = scr(legs.pole.x, legs.pole.y);
+  const poleCv = sprite('pole', POLE);
+  boxes.push([npx - poleCv.width * B * sc / 2, npy - poleCv.height * B * sc, poleCv.width * B * sc, poleCv.height * B * sc]);
+  let homeScr = null, houseCv = sprite('house', HOUSE);
+  if (home) {
+    const [hx, hy] = merc(home.lat, home.lon);
+    homeScr = scr(hx, hy);
+    boxes.push([homeScr[0] - houseCv.width * B * sc / 2, homeScr[1] - houseCv.height * B * sc, houseCv.width * B * sc, houseCv.height * B * sc]);
+  }
+  const [sxw, syw] = merc(st.lat, st.lon);
+  const [ssx, ssy] = scr(sxw, syw);
+  const santaSc = zoomed > 3 ? 3 : 2;
+  const fr = Math.floor(now / 250) % 2;
+  const flip = st.dir > 0;
+  const scv = sprite((flip ? 'santaF' : 'santa') + fr, SANTA_FRAMES[fr], flip);
+  const bob = st.mode === 'pole' || st.mode === 'done' ? 0 : Math.round(Math.sin(now / 280)) * B;
+  const sbox = [Math.round((ssx - scv.width * B * santaSc / 2) / B) * B, ssy - scv.height * B * santaSc - 2 * B + bob, scv.width * B * santaSc, scv.height * B * santaSc];
+  boxes.push(sbox);
+
+  // Landmarks, then city markers
+  const vis = [];
+  for (let i = 0; i < stops.length; i++) {
+    const S = stops[i];
+    const [x, y] = scr(S.x, S.y);
+    if (x < -200 || y < -200 || x > W + 200 || y > H + 200) continue;
+    vis.push([S, x, y, t >= S.T]);
+  }
+  for (const [S, x, y] of vis) {
+    if (!S.sprite) continue;
+    const cv = sprite(S.sprite, SPRITES[S.sprite]);
+    const b = [x - Math.round(cv.width * sc / 2) * B, y - cv.height * B * sc - B * 3, cv.width * B * sc, cv.height * B * sc];
+    if (hits(b)) continue;
+    boxes.push(b);
+    ctx.drawImage(cv, b[0], b[1], b[2], b[3]);
+  }
+  for (const [S, x, y, done] of vis) {
+    if (done) drawSpr(sprite('present', PRESENT), x, y, 1, 'center');
+    else drawSpr(zoomed > 2 ? sprite('dot', CITY_DOT) : sprite('dot1', ['w']), x, y, 1, 'center');
+  }
+  drawSpr(poleCv, npx, npy, sc);
+  if (homeScr) drawSpr(houseCv, homeScr[0], homeScr[1], sc);
+  label('NORTH POLE', npx, npy + 2 * B, '#ffcd75', true);
+  if (homeScr) label('HOME', homeScr[0], homeScr[1] + 2 * B, '#73eff7', true);
+  if (st.mode === 'deliver') {
+    const S = stops[st.at], [x, y] = scr(S.x, S.y);
+    label(S.name.toUpperCase(), x, y + 3 * B, '#ffcd75', true);
+  }
+  if (zoomed > 2.5) {
+    for (const [S, x, y] of vis) label(S.name, x, y + 3 * B);
+  }
+
+  // Santa on top
+  ctx.drawImage(scv, sbox[0], sbox[1], sbox[2], sbox[3]);
+  if (st.mode !== 'pole' && st.mode !== 'done') {
+    // sparkles
+    ctx.fillStyle = '#ffcd75';
+    for (let i = 0; i < 4; i++) {
+      if (hash(i, Math.floor(now / 120)) % 3) continue;
+      const ex = flip ? sbox[0] - (i + 1) * 3 * B : sbox[0] + sbox[2] + i * 3 * B;
+      ctx.fillRect(Math.round(ex / B) * B, Math.round((sbox[1] + sbox[3] * 0.6 + ((i % 2) ? B * 2 : -B)) / B) * B, B, B);
+    }
+  }
+
+  // Snow
+  ctx.fillStyle = 'rgba(244,244,244,0.7)';
+  for (const f of flakes) {
+    f.y += f.v / 60; if (f.y > 1) { f.y = 0; f.x = Math.random(); }
+    const x = Math.round((f.x * W + Math.sin(now / 900 + f.d) * 12) / B) * B, y = Math.round(f.y * H / B) * B;
+    ctx.fillRect(x, y, B, B);
+  }
+  return st;
+}
+
+/* ---------------- HUD ---------------- */
+let lastHud = '';
+function setHud(st, t) {
+  let a, b = '';
+  const place = i => `${stops[i].name}, ${stops[i].country}`;
+  switch (st.mode) {
+    case 'pole': a = 'SANTA IS AT THE NORTH POLE'; b = 'Getting the sleigh ready!'; break;
+    case 'takeoff': a = 'SANTA HAS TAKEN OFF!'; b = `Next stop: ${place(0)}`; break;
+    case 'deliver': a = 'DELIVERING PRESENTS IN'; b = place(st.at); break;
+    case 'fly': a = 'SANTA IS FLYING'; b = `Next stop: ${place(st.to)}`; break;
+    case 'return': a = 'ALL DONE! HEADING HOME'; b = 'Back to the North Pole'; break;
+    default: a = 'SANTA IS BACK HOME'; b = 'Merry Christmas!';
+  }
+  const clock = new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const delivered = st.visited ? stops[st.visited - 1].presents : 0;
+  const key = a + b + clock + delivered;
+  if (key === lastHud) return;
+  lastHud = key;
+  $('statusLine').textContent = a; $('subLine').textContent = b; $('clock').textContent = clock;
+  $('presents').textContent = delivered.toLocaleString('en-US');
+}
+
+/* ---------------- loop ---------------- */
+let lastSt = null;
+function frame(now) {
+  stepAnim(now);
+  const t = simNow();
+  if (follow && lastSt) {
+    const [x, y] = merc(lastSt.lat, lastSt.lon);
+    const dx = ((x - cam.x + 1.5) % 1) - 0.5;
+    if (!anim) { cam.x += dx * 0.12; cam.y += (y - cam.y) * 0.12; }
+  }
+  clampCam();
+  renderBase();
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(base, 0, 0, base.width * B, base.height * B);
+  const first = !lastSt;
+  lastSt = drawOverlays(t, now);
+  if (first && Math.abs(cam.s - W) > 2) { Object.assign(cam, worldView()); baseKey = ''; }
+  setHud(lastSt, t);
+  requestAnimationFrame(frame);
+}
+
+function resize() {
+  DPR = window.devicePixelRatio || 1;
+  const cssW = innerWidth, cssH = innerHeight;
+  const wasWorld = !W || Math.abs(cam.s - W) < 2;
+  W = Math.round(cssW * DPR); H = Math.round(cssH * DPR);
+  canvas.width = W; canvas.height = H;
+  B = Math.max(2, Math.round((cssW > 1400 ? 4 : cssW < 700 ? 2 : 3) * DPR));
+  fontPx = 8 * Math.max(1, Math.round(DPR * (cssW > 1400 ? 2 : 1)));
+  for (const c of [base, mask, bord]) { c.width = Math.ceil(W / B); c.height = Math.ceil(H / B); }
+  baseKey = '';
+  if (wasWorld) Object.assign(cam, worldView());
+  clampCam();
+}
+
+/* ---------------- input ---------------- */
+function setFollow(on) { follow = on; $('btnSanta').classList.toggle('on', on); }
+const pointers = new Map();
+let pinch = null, moved = false;
+canvas.addEventListener('pointerdown', e => {
+  canvas.setPointerCapture(e.pointerId);
+  pointers.set(e.pointerId, { x: e.clientX * DPR, y: e.clientY * DPR });
+  canvas.classList.add('drag'); moved = false;
+  if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()];
+    pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) };
+  }
+});
+canvas.addEventListener('pointermove', e => {
+  const p = pointers.get(e.pointerId); if (!p) return;
+  const nx = e.clientX * DPR, ny = e.clientY * DPR;
+  if (pointers.size === 1) {
+    const dx = nx - p.x, dy = ny - p.y;
+    if (Math.abs(dx) + Math.abs(dy) > 2) { moved = true; anim = null; setFollow(false); }
+    cam.x -= dx / cam.s; cam.y -= dy / cam.s; clampCam();
+  }
+  p.x = nx; p.y = ny;
+  if (pointers.size === 2 && pinch) {
+    const [a, b] = [...pointers.values()];
+    const d = Math.hypot(a.x - b.x, a.y - b.y);
+    zoomAt(d / pinch.d, (a.x + b.x) / 2, (a.y + b.y) / 2); pinch.d = d; moved = true;
+  }
+});
+const up = e => { pointers.delete(e.pointerId); if (pointers.size < 2) pinch = null; if (!pointers.size) canvas.classList.remove('drag'); };
+canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel', up);
+canvas.addEventListener('wheel', e => { e.preventDefault(); zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX * DPR, e.clientY * DPR); }, { passive: false });
+canvas.addEventListener('dblclick', e => zoomAt(2, e.clientX * DPR, e.clientY * DPR));
+addEventListener('keydown', e => {
+  if (!$('modal').hidden) return;
+  const step = 80 * DPR / cam.s;
+  const k = e.key;
+  if (k === '+' || k === '=') zoomAt(1.5, W / 2, H / 2);
+  else if (k === '-' || k === '_') zoomAt(1 / 1.5, W / 2, H / 2);
+  else if (k === 'ArrowLeft' && document.activeElement === document.body) { cam.x -= step; setFollow(false); }
+  else if (k === 'ArrowRight' && document.activeElement === document.body) { cam.x += step; setFollow(false); }
+  else if (k === 'ArrowUp' && document.activeElement === document.body) { cam.y -= step; setFollow(false); }
+  else if (k === 'ArrowDown' && document.activeElement === document.body) { cam.y += step; setFollow(false); }
+});
+
+$('btnSanta').onclick = () => {
+  const [x, y] = merc(lastSt.lat, lastSt.lon);
+  setFollow(true);
+  flyTo({ x, y, s: Math.max(cam.s, W * 5) });
+};
+$('btnHome').onclick = () => {
+  if (!home) { openModal(); return; }
+  setFollow(false);
+  const [x, y] = merc(home.lat, home.lon);
+  flyTo({ x, y, s: W * 12 });
+};
+$('btnWorld').onclick = () => { setFollow(false); flyTo(worldView()); };
+$('btnIn').onclick = () => zoomAt(1.6, W / 2, H / 2);
+$('btnOut').onclick = () => zoomAt(1 / 1.6, W / 2, H / 2);
+$('btnSetHome').onclick = () => openModal();
+
+/* ---------------- home location ---------------- */
+function openModal() {
+  $('modal').hidden = false; $('homeMsg').textContent = '';
+  $('homeInput').value = home ? home.query || '' : '';
+  setTimeout(() => $('homeInput').focus(), 50);
+}
+$('homeSkip').onclick = () => { $('modal').hidden = true; localStorage.setItem('santaHomeSkipped', '1'); };
+$('homeForm').onsubmit = async e => {
+  e.preventDefault();
+  let q = $('homeInput').value.trim();
+  if (!q) return;
+  const msg = $('homeMsg');
+  const ll = q.match(/^\s*(-?\d+(\.\d+)?)\s*,\s*(-?\d+(\.\d+)?)\s*$/);
+  let found = null;
+  if (ll) found = { lat: +ll[1], lon: +ll[3], name: q };
+  else {
+    msg.textContent = 'LOOKING...';
+    const query = /^\d{5}(-\d{4})?$/.test(q) ? `${q}, USA` : q;
+    try {
+      const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=${encodeURIComponent(query)}`, { headers: { 'Accept-Language': 'en' } });
+      const j = await r.json();
+      if (j.length) found = { lat: +j[0].lat, lon: +j[0].lon, name: j[0].display_name };
+    } catch (err) { /* handled below */ }
+  }
+  if (!found) { msg.textContent = "Couldn't find that. Try a zip code or a city name, or type latitude, longitude."; return; }
+  // Keep only about 1 km of precision: plenty for a world map.
+  home = { lat: Math.round(found.lat * 100) / 100, lon: Math.round(found.lon * 100) / 100, query: q };
+  localStorage.setItem('santaHome', JSON.stringify(home));
+  $('modal').hidden = true;
+  setFollow(false);
+  const [x, y] = merc(home.lat, home.lon);
+  flyTo({ x, y, s: W * 10 }, 1600);
+  anim.then = () => setTimeout(() => flyTo(worldView(), 1800), 1500);
+};
+
+/* ---------------- start ---------------- */
+async function start() {
+  const [w, route] = await Promise.all([fetch('data/world.json').then(r => r.json()), fetch('data/route.json').then(r => r.json())]);
+  world = {
+    land110: decodeRings(w.land110, w.Q), land50: decodeRings(w.land50, w.Q),
+    borders: decodeLines(w.borders50, w.Q), states: decodeLines(w.states, w.Q),
+  };
+  let initial = Date.now();
+  if (params.get('time')) { const p = Date.parse(params.get('time')); if (!isNaN(p)) initial = p; }
+  buildLegs(route, initial);
+  if (params.has('demo') || location.hash === '#demo') {
+    demo = true; demoFrom = legs.depart - 10 * 60e3; demoSpan = legs.back + 20 * 60e3 - demoFrom;
+    speed = demoSpan / (4 * 60e3);
+    $('demoTag').hidden = false;
+  } else {
+    simStart = initial;
+    speed = Math.max(1, +params.get('speed') || 1);
+    if (params.get('time')) $('demoTag').hidden = false;
+  }
+  try { home = JSON.parse(localStorage.getItem('santaHome')); } catch (e) { home = null; }
+  await document.fonts.load('8px PressStart').catch(() => {});
+  resize();
+  addEventListener('resize', resize);
+  if (!home && !localStorage.getItem('santaHomeSkipped')) openModal();
+  requestAnimationFrame(frame);
+}
+start();

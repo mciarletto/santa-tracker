@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Santa Tracker</title>
+<meta name="claude:search" content="A retro 16-bit style Santa tracker: a zoomable top-down pixel-art world map showing where Santa's sleigh is on Christmas Eve, with pixel landmarks, presents at visited cities and your house on the map. Pan, zoom, follow Santa or jump home.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 5 5%22 shape-rendering=%22crispEdges%22%3E%3Crect y=%222%22 width=%225%22 height=%223%22 fill=%22%23b13e53%22/%3E%3Crect x=%222%22 width=%221%22 height=%225%22 fill=%22%23ffcd75%22/%3E%3Crect y=%222%22 width=%225%22 height=%221%22 fill=%22%23ffcd75%22/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="map"></canvas>
+
+<div id="hud">
+  <div class="panel" id="status">
+    <div id="statusLine">LOADING...</div>
+    <div id="subLine"></div>
+    <div id="presentLine">PRESENTS: <span id="presents">0</span></div>
+  </div>
+  <div class="panel" id="clockPanel"><span id="demoTag" hidden>DEMO </span><span id="clock"></span></div>
+</div>
+
+<div id="controls">
+  <button id="btnSanta" title="Follow Santa">SANTA</button>
+  <button id="btnHome" title="Show my house">HOME</button>
+  <button id="btnWorld" title="Whole world">WORLD</button>
+  <button id="btnIn" title="Zoom in">+</button>
+  <button id="btnOut" title="Zoom out">-</button>
+  <button id="btnSetHome" class="small" title="Change my location">MOVE HOUSE</button>
+</div>
+
+<div id="modal" hidden>
+  <form class="panel" id="homeForm">
+    <h1>WHERE DO YOU LIVE?</h1>
+    <p>Type your zip code, city, or address and we'll put your house on the map.</p>
+    <input id="homeInput" autocomplete="postal-code" placeholder="e.g. 02139 or Denver, CO">
+    <div id="homeMsg"></div>
+    <div class="row">
+      <button type="submit" id="homeGo">FIND IT</button>
+      <button type="button" id="homeSkip" class="small">SKIP</button>
+    </div>
+    <p class="fine">Your location stays in this browser. It's only sent to OpenStreetMap to look it up.</p>
+  </form>
+</div>
+
+<script src="sprites.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
