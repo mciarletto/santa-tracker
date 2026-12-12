@@ -135,7 +135,7 @@ function clampCam() {
   const hh = H / 2 / cam.s;
   // Up top, allow room to center the North Pole even when zoomed in.
   const top = Math.min(Y_TOP + hh, Y_POLEVIEW);
-  if (Y_BOT - top <= hh * 2) cam.y = Math.max(top, Math.min((Y_TOP + Y_BOT) / 2, cam.y));
+  if (Y_BOT - top <= hh * 2) cam.y = Math.max(Y_BOT - hh, Math.min(Y_TOP + hh, cam.y)); // whole map fits: keep it all on screen
   else cam.y = Math.max(top, Math.min(Y_BOT - hh, cam.y));
 }
 const defaultZoom = () => (H > W ? W * 4 : W * 2.5);
@@ -158,17 +158,24 @@ function focusPoint() {
   focusCache = { x: (l + r) / 2 * DPR, y: (t + b) / 2 * DPR }; focusAt = performance.now();
   return focusCache;
 }
+// Your house: zoomed in, centered in the open part of the screen.
+const homeZoom = () => 12800 * DPR; // about a few hundred miles across on any screen
+function homeCam(s) {
+  const [x, y] = merc(home.lat, home.lon), f = focusPoint();
+  const up = 6 * B; // the house is drawn above its map point
+  return { x: x - (f.x - W / 2) / s, y: y - (f.y + up - H / 2) / s, s };
+}
 // Camera position that puts Santa (and his team) in the middle of the open screen at zoom s.
 function santaCam(s) {
   const [x, y] = merc(lastSt.lat, lastSt.lon), f = focusPoint();
   return { x: x - (f.x - santaOff.x - W / 2) / s, y: y - (f.y - santaOff.y - H / 2) / s, s };
 }
 function worldView() {
-  // Landscape: the whole world fits across. Portrait (phones): zoom in a bit and center on Santa.
-  const s = Math.max(W, Math.min(H * 0.55, W * 2));
-  let x = 0.5;
-  if (s > W * 1.05 && lastSt) x = merc(lastSt.lat, lastSt.lon)[0];
-  return { x, y: merc(83, 0)[1] + H / 2 / s, s };
+  // Fit the world's width. If it's shorter than the open screen (phones), center it there;
+  // otherwise show from the Arctic down.
+  const s = W, yT = merc(83, 0)[1], yB = merc(-58, 0)[1], f = focusPoint();
+  const y = (yB - yT) * s <= H * 0.95 ? (yT + yB) / 2 - (f.y - H / 2) / s : yT + H / 2 / s;
+  return { x: 0.5, y, s };
 }
 function flyTo(target, dur = 1200) {
   const dx = ((target.x - cam.x + 1.5) % 1) - 0.5;
@@ -497,6 +504,7 @@ function setHud(st, t) {
   lastHud = key;
   $('statusLine').textContent = a; $('subLine').textContent = b; $('clock').textContent = clock;
   $('presents').textContent = delivered.toLocaleString('en-US');
+  $('presentLine').hidden = st.mode === 'pole' || st.mode === 'takeoff';
 }
 
 /* ---------------- North Pole news ---------------- */
@@ -518,7 +526,7 @@ function iconFor(kind) {
 }
 function updateNews(st, t) {
   const show = st.mode === 'pole' || st.mode === 'done';
-  if ($('news').hidden === show) { $('news').hidden = !show; focusAt = 0; }
+  if ($('news').hidden === show) { $('news').hidden = !show; focusCache = null; }
   if (!show) return;
   const d = new Date(t), y = new Date(legs.depart).getFullYear();
   const day = st.mode === 'done' ? 25 : d.getFullYear() < y || d.getMonth() < 11 ? 1 : Math.min(24, d.getDate());
@@ -555,7 +563,7 @@ function updateNews(st, t) {
     txt.append(h, p); row.append(iconFor(kind), txt); items.append(row);
   });
 }
-$('newsHide').onclick = () => { newsOpen = !newsOpen; $('newsBody').hidden = !newsOpen; $('newsHide').textContent = newsOpen ? 'HIDE' : 'SHOW'; focusAt = 0; };
+$('newsHide').onclick = () => { newsOpen = !newsOpen; $('newsBody').hidden = !newsOpen; $('newsHide').textContent = newsOpen ? 'HIDE' : 'SHOW'; focusCache = null; };
 
 /* ---------------- loop ---------------- */
 let lastSt = null, lastPop = 0, santaOff = { x: 0, y: 0 };
@@ -573,9 +581,9 @@ function frame(now) {
   ctx.drawImage(base, 0, 0, base.width * B, base.height * B);
   const first = !lastSt;
   lastSt = drawOverlays(t, now);
-  if (first) { setFollow(true); cam.s = defaultZoom(); Object.assign(cam, santaCam(cam.s)); clampCam(); baseKey = ''; }
   setHud(lastSt, t);
   updateNews(lastSt, t);
+  if (first) { focusCache = null; Object.assign(cam, home ? homeCam(homeZoom()) : worldView()); clampCam(); baseKey = ''; }
   syncTest(t);
   if (popCity && now - lastPop > 500) { lastPop = now; fillCity(t); }
   requestAnimationFrame(frame);
@@ -648,8 +656,7 @@ $('btnSanta').onclick = () => {
 $('btnHome').onclick = () => {
   if (!home) { openModal(); return; }
   setFollow(false);
-  const [x, y] = merc(home.lat, home.lon);
-  flyTo({ x, y, s: W * 12 });
+  flyTo(homeCam(homeZoom()));
 };
 $('btnWorld').onclick = () => { setFollow(false); flyTo(worldView()); };
 $('btnIn').onclick = () => zoomAt(1.6, W / 2, H / 2);
@@ -686,9 +693,7 @@ $('homeForm').onsubmit = async e => {
   localStorage.setItem('santaHome', JSON.stringify(home));
   $('modal').hidden = true;
   setFollow(false);
-  const [x, y] = merc(home.lat, home.lon);
-  flyTo({ x, y, s: W * 10 }, 1600);
-  anim.then = () => setTimeout(() => { setFollow(true); flyTo(santaCam(defaultZoom()), 1800); }, 1800);
+  flyTo(homeCam(homeZoom()), 1600);
 };
 
 /* ---------------- city details ---------------- */
