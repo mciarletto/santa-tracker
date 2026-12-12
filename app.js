@@ -358,7 +358,7 @@ function drawOverlays(t, now) {
   }
   const [sxw, syw] = merc(st.lat, st.lon);
   const [ssx, ssy] = scr(sxw, syw);
-  const santaSc = zoomed > 3 ? 3 : 2;
+  const santaSc = zoomed > 3 ? 2 : 1;
   const fr = Math.floor(now / 250) % 2;
   const flip = st.dir > 0;
   const scv = sprite((flip ? 'santaF' : 'santa') + fr, SANTA_FRAMES[fr], flip);
