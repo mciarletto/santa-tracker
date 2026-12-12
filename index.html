@@ -29,6 +29,22 @@
   <button id="btnSetHome" class="small" title="Change my location">MOVE HOUSE</button>
 </div>
 
+<div id="cityPop" class="panel" hidden>
+  <button id="popClose" class="small" aria-label="Close">X</button>
+  <h2 id="popName"></h2>
+  <dl id="popBody"></dl>
+</div>
+
+<div id="testPanel" class="panel" hidden>
+  <div class="trow"><b>TEST MODE</b><button type="button" id="tHide" class="small">HIDE</button></div>
+  <div id="testBody">
+    <label>Time <input type="datetime-local" id="tTime" step="60"></label>
+    <div class="trow" id="tJumps"></div>
+    <label>Whole night <input type="range" id="tScrub"></label>
+    <div class="trow" id="tSpeeds"></div>
+  </div>
+</div>
+
 <div id="modal" hidden>
   <form class="panel" id="homeForm">
     <h1>WHERE DO YOU LIVE?</h1>
@@ -44,6 +60,7 @@
 </div>
 
 <script src="sprites.js"></script>
+<script src="countries.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

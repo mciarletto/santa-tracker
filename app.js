@@ -12,6 +12,9 @@ const LAT_TOP = 82, LAT_BOT = -64;
 const DEPART_LEAD = 45 * 60e3;   // leaves the pole 45 min before the first stop
 const RETURN_TIME = 60 * 60e3;   // flight home after the last stop
 const MAX_DWELL = 4 * 60e3;
+const TIER_ZOOM = { 1: 0, 2: 2.2, 3: 4 };     // how far you must zoom in before a city appears
+const LABEL_ZOOM = { 1: 2.5, 2: 5, 3: 7 };    // ...and before its name appears
+let shown = [];
 
 const $ = id => document.getElementById(id);
 const canvas = $('map'), ctx = canvas.getContext('2d');
@@ -35,13 +38,18 @@ const Y_TOP = merc(LAT_TOP, 0)[1], Y_BOT = merc(LAT_BOT, 0)[1];
 
 /* ---------------- clock ---------------- */
 const params = new URLSearchParams(location.search);
-const realStart = Date.now();
-let simStart = realStart, speed = 1, demo = false, demoSpan = 0, demoFrom = 0;
+// The clock: real time, unless test mode or demo mode changes it.
+const clk = { base: Date.now(), real: Date.now(), speed: 1, paused: false };
+let demo = false, demoSpan = 0, demoFrom = 0;
 function simNow() {
-  const el = Date.now() - realStart;
-  if (demo) return demoFrom + ((el * speed) % demoSpan);
-  return simStart + el * speed;
+  if (clk.paused) return clk.base;
+  const t = clk.base + (Date.now() - clk.real) * clk.speed;
+  if (demo) return demoFrom + (((t - demoFrom) % demoSpan) + demoSpan) % demoSpan;
+  return t;
 }
+function setSim(t) { clk.base = t; clk.real = Date.now(); }
+function setSpeed(sp) { setSim(simNow()); clk.speed = sp; }
+function setPaused(p) { setSim(simNow()); clk.paused = p; }
 
 /* ---------------- data ---------------- */
 function decodeRings(list, Q) {
@@ -76,12 +84,12 @@ function buildLegs(route, now) {
   const off = seasonOffset(now);
   stops = route.map(c => {
     const [x, y] = merc(c.lat, c.lon);
-    return { ...c, T: Date.parse(c.utc) + off, x, y, label: c.name, sprite: c.landmark ? LANDMARK_SPRITE[c.landmark] : null };
+    return { ...c, i: 0, T: Date.parse(c.utc) + off, x, y, label: c.name, sprite: c.landmark ? LANDMARK_SPRITE[c.landmark] : null };
   });
   let total = 0;
   for (let i = 0; i < stops.length; i++) {
     // Each city stands for its whole region: a believable, steady chunk of presents per stop.
-    total += 12e6 + (hash(i + 7, 2026) % 18000) * 1000 + (hash(i, 99) % 1000) * 37;
+    total += Math.round((stops[i].pop + 200000) * 1.64 + (hash(i, 99) % 5000) * 13);
     stops[i].presents = total;
     const gap = i + 1 < stops.length ? stops[i + 1].T - stops[i].T : MAX_DWELL * 2;
     stops[i].L = stops[i].T + Math.min(MAX_DWELL, gap * 0.35);
@@ -181,7 +189,8 @@ function hash(x, y) {
   return (n ^ (n >>> 16)) >>> 0;
 }
 function biomeAt(lat, lon) {
-  const j = (hash(Math.floor(lon * 1.3) + 9999, Math.floor(lat * 1.3) + 9999) % 1000) / 1000 * 3 - 1.5;
+  const j = (hash(Math.floor(lon * 1.3) + 9999, Math.floor(lat * 1.3) + 9999) % 1000) / 1000 * 2 - 1
+    + (hash(Math.floor(lon * 5) + 7777, Math.floor(lat * 5) + 7777) % 1000) / 1000 * 1.4 - 0.7;
   const la = lat + j, lo = lon + j;
   if (la > 69 || la < -58) return BIOME.snow;
   if (lat > 59 && lon > -74 && lon < -11 && !(lat < 67 && lon > -25)) return BIOME.snow; // Greenland
@@ -328,16 +337,16 @@ function drawOverlays(t, now) {
   const sc = zoomed > 6 ? 2 : 1;
 
   // Trail behind Santa
-  const trail = '#ffcd75';
+  const trail = '#ffcd75', tstep = zoomed < 2 ? 7 : 3;
   if (st.mode !== 'pole') {
     const pts = [legs.pole, ...stops.slice(0, st.visited)];
-    for (let i = 0; i + 1 < pts.length; i++) { const s = legScreen(pts[i], pts[i + 1]); dotted(s[0], s[1], s[2], s[3], trail, 3); }
+    for (let i = 0; i + 1 < pts.length; i++) { const s = legScreen(pts[i], pts[i + 1]); dotted(s[0], s[1], s[2], s[3], trail, tstep); }
     const lastP = st.mode === 'done' ? null : pts[pts.length - 1];
     if (lastP && st.mode !== 'deliver') {
       const [x, y] = merc(st.lat, st.lon);
-      const s = legScreen(lastP, { ...st, x, y }); dotted(s[0], s[1], s[2], s[3], trail, 3);
+      const s = legScreen(lastP, { ...st, x, y }); dotted(s[0], s[1], s[2], s[3], trail, tstep);
     }
-    if (st.mode === 'done') { const s = legScreen(stops[stops.length - 1], legs.pole); dotted(s[0], s[1], s[2], s[3], trail, 3); }
+    if (st.mode === 'done') { const s = legScreen(stops[stops.length - 1], legs.pole); dotted(s[0], s[1], s[2], s[3], trail, tstep); }
   }
 
   // Reserve space for the pole, the house and Santa so nothing covers them
@@ -366,6 +375,7 @@ function drawOverlays(t, now) {
     const S = stops[i];
     const [x, y] = scr(S.x, S.y);
     if (x < -200 || y < -200 || x > W + 200 || y > H + 200) continue;
+    if (zoomed < TIER_ZOOM[S.tier]) continue;
     vis.push([S, x, y, t >= S.T]);
   }
   for (const [S, x, y] of vis) {
@@ -388,9 +398,8 @@ function drawOverlays(t, now) {
     const S = stops[st.at], [x, y] = scr(S.x, S.y);
     label(S.name.toUpperCase(), x, y + 3 * B, '#ffcd75', true);
   }
-  if (zoomed > 2.5) {
-    for (const [S, x, y] of vis) label(S.name, x, y + 3 * B);
-  }
+  for (const [S, x, y] of vis) if (zoomed > LABEL_ZOOM[S.tier]) label(S.name, x, y + 3 * B);
+  shown = vis;
 
   // Santa on top
   ctx.drawImage(scv, sbox[0], sbox[1], sbox[2], sbox[3]);
@@ -415,10 +424,11 @@ function drawOverlays(t, now) {
 }
 
 /* ---------------- HUD ---------------- */
+const placeName = S => [S.name, S.admin, S.country].filter(Boolean).join(', ');
 let lastHud = '';
 function setHud(st, t) {
   let a, b = '';
-  const place = i => `${stops[i].name}, ${stops[i].country}`;
+  const place = i => placeName(stops[i]);
   switch (st.mode) {
     case 'pole': a = 'SANTA IS AT THE NORTH POLE'; b = 'Getting the sleigh ready!'; break;
     case 'takeoff': a = 'SANTA HAS TAKEN OFF!'; b = `Next stop: ${place(0)}`; break;
@@ -437,7 +447,7 @@ function setHud(st, t) {
 }
 
 /* ---------------- loop ---------------- */
-let lastSt = null;
+let lastSt = null, lastPop = 0;
 function frame(now) {
   stepAnim(now);
   const t = simNow();
@@ -454,6 +464,8 @@ function frame(now) {
   lastSt = drawOverlays(t, now);
   if (first && Math.abs(cam.s - W) > 2) { Object.assign(cam, worldView()); baseKey = ''; }
   setHud(lastSt, t);
+  syncTest(t);
+  if (popCity && now - lastPop > 500) { lastPop = now; fillCity(t); }
   requestAnimationFrame(frame);
 }
 
@@ -499,7 +511,9 @@ canvas.addEventListener('pointermove', e => {
     zoomAt(d / pinch.d, (a.x + b.x) / 2, (a.y + b.y) / 2); pinch.d = d; moved = true;
   }
 });
-const up = e => { pointers.delete(e.pointerId); if (pointers.size < 2) pinch = null; if (!pointers.size) canvas.classList.remove('drag'); };
+const up = e => {
+  if (e.type === 'pointerup' && !moved && pointers.size === 1) pickCity(e.clientX * DPR, e.clientY * DPR);
+  pointers.delete(e.pointerId); if (pointers.size < 2) pinch = null; if (!pointers.size) canvas.classList.remove('drag'); };
 canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel', up);
 canvas.addEventListener('wheel', e => { e.preventDefault(); zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX * DPR, e.clientY * DPR); }, { passive: false });
 canvas.addEventListener('dblclick', e => zoomAt(2, e.clientX * DPR, e.clientY * DPR));
@@ -566,6 +580,83 @@ $('homeForm').onsubmit = async e => {
   anim.then = () => setTimeout(() => flyTo(worldView(), 1800), 1500);
 };
 
+/* ---------------- city details ---------------- */
+let popCity = null;
+function pickCity(px, py) {
+  let best = null, bd = 16 * B;
+  for (const [S, x, y] of shown) { const d = Math.hypot(x - px, y - py); if (d < bd) { bd = d; best = S; } }
+  if (best) showCity(best); else closeCity();
+}
+const roundPop = n => { if (n < 1000) return n.toLocaleString('en-US'); const p = Math.pow(10, Math.floor(Math.log10(n)) - 1); return 'about ' + (Math.round(n / p) * p).toLocaleString('en-US'); };
+function season(S) {
+  if (Math.abs(S.lat) < 23.4) return 'Warm all year round';
+  if (S.lat < 0) return "It's summer here!";
+  if (S.lat > 55) return 'Winter, with very long nights';
+  return "It's winter here";
+}
+function showCity(S) { popCity = S; $('cityPop').hidden = false; fillCity(simNow()); }
+function closeCity() { popCity = null; $('cityPop').hidden = true; }
+function fillCity(t) {
+  const S = popCity; if (!S) return;
+  const lang = LANG[S.cc] || ['', ''];
+  let time = '';
+  try { time = new Date(t).toLocaleTimeString('en-US', { timeZone: S.tz, hour: 'numeric', minute: '2-digit' }); } catch (e) { /* unknown zone */ }
+  const rows = [
+    ['Where', [S.admin, S.country].filter(Boolean).join(', ')],
+    ['People', S.pop ? roundPop(S.pop) : ''],
+    ['Local time', time],
+    ['Language', lang[0]],
+    ['Merry Christmas', lang[1] ? `"${lang[1]}"` : ''],
+    ['Famous for', S.landmark],
+    ['Weather', season(S)],
+    ['Santa', t >= S.T ? 'Presents delivered!' : "Hasn't been here yet"],
+  ].filter(r => r[1]);
+  $('popName').textContent = S.name.toUpperCase();
+  const body = $('popBody'); body.textContent = '';
+  for (const [k, v] of rows) {
+    const dt = document.createElement('dt'); dt.textContent = k;
+    const dd = document.createElement('dd'); dd.textContent = v;
+    body.append(dt, dd);
+  }
+}
+$('popClose').onclick = closeCity;
+
+/* ---------------- test mode ---------------- */
+const toLocalInput = t => { const d = new Date(t); return new Date(t - d.getTimezoneOffset() * 60e3).toISOString().slice(0, 16); };
+function openTest() {
+  $('testPanel').hidden = false; $('demoTag').hidden = false;
+  const y = new Date(legs.depart).getFullYear();
+  const jumps = [['Dec 24 noon', 24, 12], ['6 PM', 24, 18], ['9 PM', 24, 21], ['Midnight', 25, 0], ['1 AM', 25, 1], ['3 AM', 25, 3]];
+  $('tJumps').textContent = '';
+  for (const [name, d, h] of jumps) {
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = name; b.className = 'small';
+    b.onclick = () => { demo = false; setSim(new Date(y, 11, d, h).getTime()); };
+    $('tJumps').append(b);
+  }
+  const sc = $('tScrub'); sc.min = legs.depart - 30 * 60e3; sc.max = legs.back + 30 * 60e3; sc.step = 60e3;
+  $('tSpeeds').textContent = '';
+  for (const sp of [0, 1, 10, 60, 300, 1000]) {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'small'; b.dataset.sp = sp;
+    b.textContent = sp ? sp + 'x' : 'PAUSE';
+    b.onclick = () => { if (sp) { setPaused(false); setSpeed(sp); } else setPaused(true); markSpeed(); };
+    $('tSpeeds').append(b);
+  }
+  markSpeed();
+}
+function markSpeed() {
+  for (const b of $('tSpeeds').children) b.classList.toggle('on', clk.paused ? b.dataset.sp === '0' : +b.dataset.sp === clk.speed);
+}
+$('tTime').onchange = e => { const t = new Date(e.target.value).getTime(); if (!isNaN(t)) { demo = false; setSim(t); } };
+$('tScrub').oninput = e => { demo = false; setSim(+e.target.value); };
+$('tHide').onclick = () => $('testBody').hidden = !$('testBody').hidden;
+let lastTestSync = 0;
+function syncTest(t) {
+  if ($('testPanel').hidden || Date.now() - lastTestSync < 250) return;
+  lastTestSync = Date.now();
+  if (document.activeElement !== $('tTime')) $('tTime').value = toLocalInput(t);
+  if (document.activeElement !== $('tScrub')) $('tScrub').value = t;
+}
+
 /* ---------------- start ---------------- */
 async function start() {
   const [w, route] = await Promise.all([fetch('data/world.json').then(r => r.json()), fetch('data/route.json').then(r => r.json())]);
@@ -578,13 +669,14 @@ async function start() {
   buildLegs(route, initial);
   if (params.has('demo') || location.hash === '#demo') {
     demo = true; demoFrom = legs.depart - 10 * 60e3; demoSpan = legs.back + 20 * 60e3 - demoFrom;
-    speed = demoSpan / (4 * 60e3);
+    setSim(demoFrom); clk.speed = demoSpan / (4 * 60e3);
     $('demoTag').hidden = false;
   } else {
-    simStart = initial;
-    speed = Math.max(1, +params.get('speed') || 1);
+    setSim(initial);
+    clk.speed = Math.max(1, +params.get('speed') || 1);
     if (params.get('time')) $('demoTag').hidden = false;
   }
+  if (params.has('test') || location.hash === '#test') openTest();
   try { home = JSON.parse(localStorage.getItem('santaHome')); } catch (e) { home = null; }
   await document.fonts.load('8px PressStart').catch(() => {});
   resize();

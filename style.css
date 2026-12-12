@@ -74,3 +74,19 @@ button.small { font-size: 10px; background: #94b0c2; box-shadow: inset -4px -4px
   button { font-size: 10px; padding: 8px 10px; }
   #controls { gap: 6px; }
 }
+
+#cityPop { position: fixed; right: 12px; top: 90px; width: min(340px, calc(100vw - 24px)); }
+#cityPop h2 { font-size: 14px; color: #ffcd75; margin: 0 40px 14px 0; line-height: 1.5; }
+#popClose { position: absolute; top: 8px; right: 8px; min-width: 0; padding: 6px 9px; }
+#popBody { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 8px 12px; font-size: 9px; line-height: 1.6; }
+#popBody dt { color: #94b0c2; }
+#popBody dd { margin: 0; }
+#testPanel { position: fixed; left: 12px; bottom: 80px; width: min(420px, calc(100vw - 24px)); font-size: 10px; }
+#testPanel b { color: #e43b44; }
+#testPanel label { display: grid; gap: 6px; margin: 10px 0; }
+#testPanel input { font-family: inherit; font-size: 12px; width: 100%; }
+#testPanel .trow { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; }
+#testPanel .trow button { padding: 6px 8px; font-size: 9px; }
+#tJumps, #tSpeeds { justify-content: flex-start !important; }
+@media (min-width: 1400px) { #cityPop h2 { font-size: 18px; } #popBody { font-size: 12px; } #cityPop { width: 440px; top: 120px; } }
+@media (max-width: 600px) { #cityPop { top: auto; bottom: 120px; } #testPanel { bottom: 120px; } }
