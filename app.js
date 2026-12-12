@@ -11,7 +11,6 @@ const NORTH_POLE = { lat: 72, lon: -160 };
 const LAT_TOP = 82, LAT_BOT = -64;
 const DEPART_LEAD = 45 * 60e3;   // leaves the pole 45 min before the first stop
 const RETURN_TIME = 60 * 60e3;   // flight home after the last stop
-const MAX_DWELL = 4 * 60e3;
 const TIER_ZOOM = { 1: 0, 2: 2.2, 3: 4 };     // how far you must zoom in before a city appears
 const LABEL_ZOOM = { 1: 2.5, 2: 5, 3: 7 };    // ...and before its name appears
 let shown = [];
@@ -25,7 +24,7 @@ const bord = document.createElement('canvas'), dctx = bord.getContext('2d', { wi
 let W = 0, H = 0, B = 4, DPR = 1;
 const cam = { x: 0.5, y: 0.4, s: 1000 };
 let view = { k: 1, ox: 0, oy: 0 }, baseKey = '';
-let world = null, stops = [], legs = [];
+let world = null, stops = [], towns = [], places = [], legs = [];
 let follow = false, anim = null;
 let home = null;
 let fontPx = 8;
@@ -82,18 +81,16 @@ function seasonOffset(now) {
 
 function buildLegs(route, now) {
   const off = seasonOffset(now);
-  stops = route.map(c => {
-    const [x, y] = merc(c.lat, c.lon);
-    return { ...c, i: 0, T: Date.parse(c.utc) + off, x, y, label: c.name, sprite: c.landmark ? LANDMARK_SPRITE[c.landmark] : null };
-  });
+  const prep = c => { const [x, y] = merc(c.lat, c.lon); return { ...c, x, y, sprite: c.landmark ? LANDMARK_SPRITE[c.landmark] : null }; };
+  stops = route.stops.map(c => ({ ...prep(c), T: Date.parse(c.utc) + off, L: Date.parse(c.leave) + off }));
+  towns = route.towns.map(c => ({ ...prep(c), T: stops[c.via].T }));
+  places = stops.concat(towns);
+  // Presents for each stop cover the stop and the towns it delivers to. Scaled to about 1.9 billion in all.
+  const raw = stops.map(s => s.pop + 150000);
+  for (const w of route.towns) raw[w.via] += w.pop + 50000;
+  const k = 1.9e9 / raw.reduce((a, b) => a + b, 0);
   let total = 0;
-  for (let i = 0; i < stops.length; i++) {
-    // Each city stands for its whole region: a believable, steady chunk of presents per stop.
-    total += Math.round((stops[i].pop + 200000) * 1.64 + (hash(i, 99) % 5000) * 13);
-    stops[i].presents = total;
-    const gap = i + 1 < stops.length ? stops[i + 1].T - stops[i].T : MAX_DWELL * 2;
-    stops[i].L = stops[i].T + Math.min(MAX_DWELL, gap * 0.35);
-  }
+  stops.forEach((s, i) => { total += Math.round(raw[i] * k + (hash(i, 99) % 5000) * 13); s.presents = total; });
   const [px, py] = merc(NORTH_POLE.lat, NORTH_POLE.lon);
   const pole = { lat: NORTH_POLE.lat, lon: NORTH_POLE.lon, x: px, y: py };
   legs = { depart: stops[0].T - DEPART_LEAD, back: stops[stops.length - 1].L + RETURN_TIME, pole };
@@ -371,8 +368,7 @@ function drawOverlays(t, now) {
 
   // Landmarks, then city markers
   const vis = [];
-  for (let i = 0; i < stops.length; i++) {
-    const S = stops[i];
+  for (const S of places) {
     const [x, y] = scr(S.x, S.y);
     if (x < -200 || y < -200 || x > W + 200 || y > H + 200) continue;
     if (zoomed < TIER_ZOOM[S.tier]) continue;
