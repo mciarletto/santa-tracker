@@ -111,3 +111,15 @@ button.small { font-size: 10px; background: #94b0c2; box-shadow: inset -4px -4px
   #news { top: auto; bottom: 128px; left: 12px; right: 12px; width: auto; max-height: 34vh; }
   #newsItems canvas { width: 30px; height: auto; }
 }
+
+/* Phone held sideways: panels in side columns, map in the middle */
+body.side #hud { right: auto; width: 230px; flex-direction: column; gap: 8px; top: 8px; left: 8px; }
+body.side #status { max-width: none; width: 100%; padding: 8px 10px; }
+body.side #clockPanel { padding: 6px 10px; }
+body.side #statusLine { font-size: 10px; }
+body.side #subLine, body.side #presentLine, body.side #clockPanel { font-size: 8px; }
+body.side #news { left: 8px; right: auto; width: 230px; bottom: 8px; max-height: none; }
+body.side #controls { left: auto; right: 8px; top: 8px; bottom: 8px; flex-direction: column; justify-content: center; flex-wrap: nowrap; padding: 0; gap: 6px; }
+body.side #controls button { font-size: 8px; padding: 6px 8px; }
+body.side #cityPop { right: auto; left: 8px; top: 8px; bottom: auto; width: 230px; max-height: calc(100vh - 16px); overflow-y: auto; }
+body.side #testPanel { left: auto; right: 100px; bottom: 8px; width: 300px; }

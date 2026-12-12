@@ -7,7 +7,7 @@
  *              ?speed=N     run the clock N times faster (with ?time)
  */
 
-const NORTH_POLE = { lat: 79, lon: -160 };
+const NORTH_POLE = { lat: 79, lon: 15 }; // up above Europe, on the ice
 const ICE_LAT = 74; // the Arctic Ocean is frozen north of about here
 const LAT_TOP = 86, LAT_BOT = -64;
 const DEPART_LEAD = 45 * 60e3;   // leaves the pole 45 min before the first stop
@@ -127,7 +127,7 @@ function santa(t) {
 }
 
 /* ---------------- camera ---------------- */
-const sMin = () => W * 0.9;
+const sMin = () => W * 0.35;
 const sMax = () => 120000 * DPR;
 function clampCam() {
   cam.s = Math.max(sMin(), Math.min(sMax(), cam.s));
@@ -143,19 +143,8 @@ const defaultZoom = () => (H > W ? W * 4 : W * 2.5);
 let focusCache = null, focusAt = 0;
 function focusPoint() {
   if (focusCache && performance.now() - focusAt < 300) return focusCache;
-  let t = 0, b = innerHeight, l = 0, r = innerWidth;
-  const st = $('status').getBoundingClientRect(); t = st.bottom;
-  b = $('controls').getBoundingClientRect().top;
-  for (const id of ['news', 'cityPop', 'testPanel']) {
-    const el = $(id); if (el.hidden) continue;
-    const rc = el.getBoundingClientRect(); if (!rc.width) continue;
-    if (rc.top > innerHeight * 0.4) b = Math.min(b, rc.top);
-    else if (rc.left > innerWidth * 0.5) r = Math.min(r, rc.left);
-    else if (rc.right < innerWidth * 0.5) l = Math.max(l, rc.right);
-  }
-  if (b - t < 80) { t = 0; b = innerHeight; }
-  if (r - l < 120) { l = 0; r = innerWidth; }
-  focusCache = { x: (l + r) / 2 * DPR, y: (t + b) / 2 * DPR }; focusAt = performance.now();
+  const fr = freeRect();
+  focusCache = { x: (fr.l + fr.r) / 2 * DPR, y: (fr.t + fr.b) / 2 * DPR }; focusAt = performance.now();
   return focusCache;
 }
 // Your house: zoomed in, centered in the open part of the screen.
@@ -170,12 +159,42 @@ function santaCam(s) {
   const [x, y] = merc(lastSt.lat, lastSt.lon), f = focusPoint();
   return { x: x - (f.x - santaOff.x - W / 2) / s, y: y - (f.y - santaOff.y - H / 2) / s, s };
 }
+const WV_TOP = merc(82, 0)[1], WV_BOT = merc(-56, 0)[1], MAP_ASPECT = WV_BOT - WV_TOP;
+function freeRect() {
+  // The part of the screen that no panel covers, in CSS pixels.
+  let t = 0, b = innerHeight, l = 0, r = innerWidth;
+  if (document.body.classList.contains('side')) {
+    for (const id of ['status', 'clockPanel', 'news', 'cityPop', 'testPanel']) {
+      const el = $(id); if (el.hidden || el.closest('[hidden]')) continue;
+      const rc = el.getBoundingClientRect(); if (!rc.width) continue;
+      if (rc.left + rc.width / 2 < innerWidth / 2) l = Math.max(l, rc.right); else r = Math.min(r, rc.left);
+    }
+    r = Math.min(r, $('controls').getBoundingClientRect().left);
+    return { l, t, r, b };
+  }
+  t = $('status').getBoundingClientRect().bottom;
+  b = $('controls').getBoundingClientRect().top;
+  for (const id of ['news', 'cityPop', 'testPanel']) {
+    const el = $(id); if (el.hidden) continue;
+    const rc = el.getBoundingClientRect(); if (!rc.width) continue;
+    if (rc.top > t + 20 && rc.width > innerWidth * 0.6) b = Math.min(b, rc.top);
+    else if (rc.left > innerWidth * 0.5) r = Math.min(r, rc.left);
+    else if (rc.right < innerWidth * 0.5) l = Math.max(l, rc.right);
+  }
+  if (b - t < 80) { t = 0; b = innerHeight; }
+  if (r - l < 120) { l = 0; r = innerWidth; }
+  return { l, t, r, b };
+}
 function worldView() {
-  // Fit the world's width. If it's shorter than the open screen (phones), center it there;
-  // otherwise show from the Arctic down.
-  const s = W, yT = merc(83, 0)[1], yB = merc(-58, 0)[1], f = focusPoint();
-  const y = (yB - yT) * s <= H * 0.95 ? (yT + yB) / 2 - (f.y - H / 2) / s : yT + H / 2 / s;
-  return { x: 0.5, y, s };
+  // The whole world fits the open space between the panels, centered on Santa (or the North Pole).
+  const fr = freeRect(), f = focusPoint();
+  const s = Math.max(sMin(), (fr.r - fr.l - 8) * DPR);
+  const room = (fr.b - fr.t) * DPR, mapH = MAP_ASPECT * s;
+  // Phones held upright: tuck the map right under the status box rather than floating in the Arctic.
+  const tall = document.body.classList.contains('tall');
+  const y = mapH <= room && !tall ? (WV_TOP + WV_BOT) / 2 - (f.y - H / 2) / s : WV_TOP + (H / 2 - fr.t * DPR - (tall ? 22 : 6) * DPR) / s;
+  const sx = lastSt ? merc(lastSt.lat, lastSt.lon)[0] : merc(0, NORTH_POLE.lon)[0];
+  return { x: sx - (f.x - W / 2) / s, y, s };
 }
 function flyTo(target, dur = 1200) {
   const dx = ((target.x - cam.x + 1.5) % 1) - 0.5;
@@ -374,7 +393,9 @@ function drawOverlays(t, now) {
   boxes.length = 0;
   const st = santa(t);
   const zoomed = cam.s / (1280 * DPR); // zoom level measured the same way on phones and desktops
-  const sc = zoomed > 6 ? 2 : 1;
+  // On a zoomed-out phone map, draw sprites with half-size pixels so they fit the small map.
+  const half = zoomed < 0.6 && B % 2 === 0 ? 0.5 : 1;
+  const sc = zoomed > 6 ? 2 : half;
 
   // Trail behind Santa
   const trail = '#ffcd75', tstep = zoomed < 2 ? 7 : 3;
@@ -391,7 +412,7 @@ function drawOverlays(t, now) {
 
   // Reserve space for the pole, the house and Santa so nothing covers them
   const [npx, npy] = scr(legs.pole.x, legs.pole.y);
-  const santaSc = zoomed > 3 ? 2 : 1;
+  const santaSc = zoomed > 3 ? 2 : half;
   const psc = santaSc; // the workshop is drawn at the same size as the sleigh
   const poleCv = sprite('pole', POLE), shopCv = sprite('workshop', WORKSHOP);
   const shopX = npx + 22 * B * psc, shopY = npy + B * psc;
@@ -526,7 +547,7 @@ function iconFor(kind) {
 }
 function updateNews(st, t) {
   const show = st.mode === 'pole' || st.mode === 'done';
-  if ($('news').hidden === show) { $('news').hidden = !show; focusCache = null; }
+  if ($('news').hidden === show) { $('news').hidden = !show; layoutPanels(); focusCache = null; }
   if (!show) return;
   const d = new Date(t), y = new Date(legs.depart).getFullYear();
   const day = st.mode === 'done' ? 25 : d.getFullYear() < y || d.getMonth() < 11 ? 1 : Math.min(24, d.getDate());
@@ -583,7 +604,7 @@ function frame(now) {
   lastSt = drawOverlays(t, now);
   setHud(lastSt, t);
   updateNews(lastSt, t);
-  if (first) { focusCache = null; Object.assign(cam, home ? homeCam(homeZoom()) : worldView()); clampCam(); baseKey = ''; }
+  if (first) { layoutPanels(); focusCache = null; Object.assign(cam, home ? homeCam(homeZoom()) : worldView()); clampCam(); baseKey = ''; }
   syncTest(t);
   if (popCity && now - lastPop > 500) { lastPop = now; fillCity(t); }
   requestAnimationFrame(frame);
@@ -595,12 +616,30 @@ function resize() {
   const wasWorld = !W || Math.abs(cam.s - W) < 2;
   W = Math.round(cssW * DPR); H = Math.round(cssH * DPR);
   canvas.width = W; canvas.height = H;
-  B = Math.max(2, Math.round((cssW > 1400 ? 4 : cssW < 700 ? 2 : 3) * DPR));
+  const phoneLand = cssH < 500 && cssW > cssH;
+  document.body.classList.toggle('side', phoneLand);
+  document.body.classList.toggle('tall', cssW < 700 && cssH > cssW);
+  B = Math.max(2, Math.round((cssW > 1400 ? 4 : cssW < 700 || phoneLand ? 2 : 3) * DPR));
   fontPx = 8 * Math.max(1, Math.round(DPR * (cssW > 1400 ? 2 : 1)));
   for (const c of [base, mask, bord]) { c.width = Math.ceil(W / B); c.height = Math.ceil(H / B); }
   baseKey = '';
+  layoutPanels();
   if (wasWorld) Object.assign(cam, worldView());
   clampCam();
+}
+// Phone portrait: the news panel goes in the space under the full-width world map.
+function layoutPanels() {
+  const n = $('news');
+  n.style.top = n.style.bottom = n.style.maxHeight = '';
+  if (document.body.classList.contains('side')) {
+    n.style.top = ($('hud').getBoundingClientRect().bottom + 10) + 'px'; focusCache = null; return;
+  }
+  if (!document.body.classList.contains('tall')) return;
+  const top = $("status").getBoundingClientRect().bottom + 22 + innerWidth * MAP_ASPECT + 6;
+  const bottom = $('controls').getBoundingClientRect().top - 10;
+  if (bottom - top < 110) return;
+  n.style.top = top + 'px'; n.style.bottom = 'auto'; n.style.maxHeight = (bottom - top) + 'px';
+  focusCache = null;
 }
 
 /* ---------------- input ---------------- */
