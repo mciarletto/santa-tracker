@@ -7,6 +7,11 @@ at least 3 minutes at each. Every stop is between midnight and 4 AM local time, 
 1 AM local. 640 smaller towns appear as you zoom in and get their presents when Santa visits the nearest stop.
 The presents counter only goes up when he finishes a stop.
 
+## Before Christmas Eve
+Santa waits at the North Pole workshop with his elves. The North Pole News panel shows the list checking,
+toys made, presents wrapped and sleigh loading progress for the date, plus what the elves, Santa and the
+reindeer are doing that day (`news.js`). The countdown is in sleeps until Christmas Eve.
+
 ## Testing
 - `?test` (or `#test`): show a test panel to set the time, jump around the night and change the clock speed
 - `?demo` (or `#demo`): play the whole night in about 4 minutes, looping

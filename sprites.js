@@ -376,3 +376,43 @@ function buildSprite(rows, flip) {
   }
   return cv;
 }
+
+// Santa's workshop at the North Pole
+const WORKSHOP = [
+  '..............G.G.......',
+  '...............G........',
+  '.............kk.........',
+  '.....wwwwwwwwkkwww......',
+  '...wwwwwwwwwwwwwwwww....',
+  '.wwwwwwwwwwwwwwwwwwwww..',
+  'wwrrrrrrrrrrrrrrrrrrrww.',
+  '..rrrrrrrrrrrrrrrrrrr...',
+  '..ryyyrrrrryyyrrrryyyr..',
+  '..ryoyrrrrryoyrrrryoyr..',
+  '..rrrrrrrrrrrrrrrrrrrr..',
+  '..rrrrrrrmmmmrrrrrrrrr..',
+  '..rrrrrrrmmmmrrrrrrrrr..',
+  '..rrrrrrrmmymrrrrrrrrr..',
+  'wwwwwwwwwwwwwwwwwwwwwwww',
+];
+const ELF = [
+  [
+    '..l..',
+    '.ee..',
+    'eeee.',
+    '.ss..',
+    'eeee.',
+    '.ee..',
+    '.r.r.',
+  ],
+  [
+    '..l..',
+    '.ee..',
+    'eeee.',
+    '.ss..',
+    'eeee.',
+    '.ee..',
+    'r...r',
+  ],
+];
+const SANTA_COL = 43; // where Santa sits in the sleigh sprite (outlined canvas column)

@@ -33,7 +33,7 @@ const merc = (lat, lon) => {
   lat = Math.max(-85, Math.min(85, lat));
   return [(lon + 180) / 360, 0.5 - Math.log(Math.tan(Math.PI / 4 + lat * Math.PI / 360)) / (2 * Math.PI)];
 };
-const Y_TOP = merc(LAT_TOP, 0)[1], Y_BOT = merc(LAT_BOT, 0)[1];
+const Y_TOP = merc(LAT_TOP, 0)[1], Y_BOT = merc(LAT_BOT, 0)[1], Y_POLEVIEW = merc(80, 0)[1];
 
 /* ---------------- clock ---------------- */
 const params = new URLSearchParams(location.search);
@@ -132,8 +132,35 @@ function clampCam() {
   cam.s = Math.max(sMin(), Math.min(sMax(), cam.s));
   cam.x = ((cam.x % 1) + 1) % 1;
   const hh = H / 2 / cam.s;
-  if (Y_BOT - Y_TOP <= hh * 2) cam.y = (Y_TOP + Y_BOT) / 2;
-  else cam.y = Math.max(Y_TOP + hh, Math.min(Y_BOT - hh, cam.y));
+  // Up top, allow room to center the North Pole even when zoomed in.
+  const top = Math.min(Y_TOP + hh, Y_POLEVIEW);
+  if (Y_BOT - top <= hh * 2) cam.y = Math.max(top, Math.min((Y_TOP + Y_BOT) / 2, cam.y));
+  else cam.y = Math.max(top, Math.min(Y_BOT - hh, cam.y));
+}
+const defaultZoom = () => (H > W ? W * 4 : W * 2.5);
+// Center of the part of the screen that no panel covers, in device pixels.
+let focusCache = null, focusAt = 0;
+function focusPoint() {
+  if (focusCache && performance.now() - focusAt < 300) return focusCache;
+  let t = 0, b = innerHeight, l = 0, r = innerWidth;
+  const st = $('status').getBoundingClientRect(); t = st.bottom;
+  b = $('controls').getBoundingClientRect().top;
+  for (const id of ['news', 'cityPop', 'testPanel']) {
+    const el = $(id); if (el.hidden) continue;
+    const rc = el.getBoundingClientRect(); if (!rc.width) continue;
+    if (rc.top > innerHeight * 0.4) b = Math.min(b, rc.top);
+    else if (rc.left > innerWidth * 0.5) r = Math.min(r, rc.left);
+    else if (rc.right < innerWidth * 0.5) l = Math.max(l, rc.right);
+  }
+  if (b - t < 80) { t = 0; b = innerHeight; }
+  if (r - l < 120) { l = 0; r = innerWidth; }
+  focusCache = { x: (l + r) / 2 * DPR, y: (t + b) / 2 * DPR }; focusAt = performance.now();
+  return focusCache;
+}
+// Camera position that puts Santa (and his team) in the middle of the open screen at zoom s.
+function santaCam(s) {
+  const [x, y] = merc(lastSt.lat, lastSt.lon), f = focusPoint();
+  return { x: x - (f.x - santaOff.x - W / 2) / s, y: y - (f.y - santaOff.y - H / 2) / s, s };
 }
 function worldView() {
   // Landscape: the whole world fits across. Portrait (phones): zoom in a bit and center on Santa.
@@ -330,7 +357,7 @@ const flakes = Array.from({ length: 70 }, () => ({ x: Math.random(), y: Math.ran
 function drawOverlays(t, now) {
   boxes.length = 0;
   const st = santa(t);
-  const zoomed = cam.s / W;
+  const zoomed = cam.s / (1280 * DPR); // zoom level measured the same way on phones and desktops
   const sc = zoomed > 6 ? 2 : 1;
 
   // Trail behind Santa
@@ -348,8 +375,13 @@ function drawOverlays(t, now) {
 
   // Reserve space for the pole, the house and Santa so nothing covers them
   const [npx, npy] = scr(legs.pole.x, legs.pole.y);
-  const poleCv = sprite('pole', POLE);
-  boxes.push([npx - poleCv.width * B * sc / 2, npy - poleCv.height * B * sc, poleCv.width * B * sc, poleCv.height * B * sc]);
+  const santaSc = zoomed > 3 ? 2 : 1;
+  const psc = santaSc; // the workshop is drawn at the same size as the sleigh
+  const poleCv = sprite('pole', POLE), shopCv = sprite('workshop', WORKSHOP);
+  const shopX = npx + 22 * B * psc, shopY = npy + B * psc;
+  const shopBox = [shopX, shopY - shopCv.height * B * psc, shopCv.width * B * psc, shopCv.height * B * psc];
+  const poleX = shopX + (shopCv.width + 4) * B * psc;
+  boxes.push(shopBox, [poleX - poleCv.width * B * psc / 2, npy - poleCv.height * B * psc, poleCv.width * B * psc, poleCv.height * B * psc]);
   let homeScr = null, houseCv = sprite('house', HOUSE);
   if (home) {
     const [hx, hy] = merc(home.lat, home.lon);
@@ -358,13 +390,18 @@ function drawOverlays(t, now) {
   }
   const [sxw, syw] = merc(st.lat, st.lon);
   const [ssx, ssy] = scr(sxw, syw);
-  const santaSc = zoomed > 3 ? 2 : 1;
   const fr = Math.floor(now / 250) % 2;
   const flip = st.dir > 0;
   const scv = sprite((flip ? 'santaF' : 'santa') + fr, SANTA_FRAMES[fr], flip);
   const bob = st.mode === 'pole' || st.mode === 'done' ? 0 : Math.round(Math.sin(now / 280)) * B;
-  const sbox = [Math.round((ssx - scv.width * B * santaSc / 2) / B) * B, ssy - scv.height * B * santaSc - 2 * B + bob, scv.width * B * santaSc, scv.height * B * santaSc];
+  // Santa himself sits over the map point; the reindeer stretch out ahead of him.
+  const col = flip ? scv.width - 1 - SANTA_COL : SANTA_COL;
+  const sbox = [Math.round((ssx - col * B * santaSc) / B) * B, ssy - scv.height * B * santaSc - 2 * B + bob, scv.width * B * santaSc, scv.height * B * santaSc];
   boxes.push(sbox);
+  // The part of the picture the camera should center: Santa's team, plus the workshop while he's home.
+  let vx0 = sbox[0], vx1 = sbox[0] + sbox[2], vy0 = sbox[1], vy1 = sbox[1] + sbox[3];
+  if (st.mode === 'pole' || st.mode === 'done') { vx1 = Math.max(vx1, poleX + 4 * B * psc); vy0 = Math.min(vy0, shopBox[1]); }
+  santaOff = { x: (vx0 + vx1) / 2 - ssx, y: (vy0 + vy1) / 2 - ssy };
 
   // Landmarks, then city markers
   const vis = [];
@@ -386,9 +423,20 @@ function drawOverlays(t, now) {
     if (done) drawSpr(sprite('present', PRESENT), x, y, 1, 'center');
     else drawSpr(zoomed > 2 ? sprite('dot', CITY_DOT) : sprite('dot1', ['w']), x, y, 1, 'center');
   }
-  drawSpr(poleCv, npx, npy, sc);
+  ctx.drawImage(shopCv, shopBox[0], shopBox[1], shopBox[2], shopBox[3]);
+  drawSpr(poleCv, poleX, npy, psc);
+  if (st.mode === 'pole' || st.mode === 'done') {
+    // elves bustling between the workshop and the sleigh
+    for (let e = 0; e < 3; e++) {
+      const span = 26 * B * psc, ph = ((now / (2600 + e * 700)) + e * 0.37) % 2;
+      const f = ph < 1 ? ph : 2 - ph, dirE = ph < 1;
+      const ex = Math.round((npx + 14 * B * psc + f * span) / B) * B;
+      const ecv = sprite('elf' + (Math.floor(now / 200 + e) % 2) + (dirE ? 'r' : 'l'), ELF[Math.floor(now / 200 + e) % 2], !dirE);
+      drawSpr(ecv, ex, npy + (e === 1 ? 2 : 0) * B * psc, psc);
+    }
+  }
   if (homeScr) drawSpr(houseCv, homeScr[0], homeScr[1], sc);
-  label('NORTH POLE', npx, npy + 2 * B, '#ffcd75', true);
+  label('NORTH POLE', shopX + shopBox[2] / 2, npy + 3 * B, '#ffcd75', true);
   if (homeScr) label('HOME', homeScr[0], homeScr[1] + 2 * B, '#73eff7', true);
   if (st.mode === 'deliver') {
     const S = stops[st.at], [x, y] = scr(S.x, S.y);
@@ -426,7 +474,7 @@ function setHud(st, t) {
   let a, b = '';
   const place = i => placeName(stops[i]);
   switch (st.mode) {
-    case 'pole': a = 'SANTA IS AT THE NORTH POLE'; b = 'Getting the sleigh ready!'; break;
+    case 'pole': a = 'SANTA IS AT THE NORTH POLE'; b = sleepsText(t); break;
     case 'takeoff': a = 'SANTA HAS TAKEN OFF!'; b = `Next stop: ${place(0)}`; break;
     case 'deliver': a = 'DELIVERING PRESENTS IN'; b = place(st.at); break;
     case 'fly': a = 'SANTA IS FLYING'; b = `Next stop: ${place(st.to)}`; break;
@@ -442,15 +490,73 @@ function setHud(st, t) {
   $('presents').textContent = delivered.toLocaleString('en-US');
 }
 
+/* ---------------- North Pole news ---------------- */
+function sleepsText(t) {
+  const d = new Date(t), y = new Date(legs.depart).getFullYear();
+  const today = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const n = Math.round((new Date(y, 11, 24) - today) / 864e5);
+  if (n <= 0) return 'Takeoff is today!';
+  return n === 1 ? '1 sleep until Christmas Eve!' : `${n} sleeps until Christmas Eve`;
+}
+let newsKey = '', newsOpen = true;
+function miniSprite(rows, x0, y0, w, h) { return rows.slice(y0, y0 + h).map(r => r.slice(x0, x0 + w).padEnd(w, '.')); }
+function iconFor(kind) {
+  const c = document.createElement('canvas');
+  const rows = kind === 'elves' ? ELF[0] : kind === 'santa' ? miniSprite(SANTA_FRAMES[0], 37, 0, 12, 9) : miniSprite(SANTA_FRAMES[0], 0, 6, 6, 7);
+  const cv = buildSprite(rows); c.width = cv.width * 3; c.height = cv.height * 3;
+  const x = c.getContext('2d'); x.imageSmoothingEnabled = false; x.drawImage(cv, 0, 0, c.width, c.height);
+  return c;
+}
+function updateNews(st, t) {
+  const show = st.mode === 'pole' || st.mode === 'done';
+  if ($('news').hidden === show) { $('news').hidden = !show; focusAt = 0; }
+  if (!show) return;
+  const d = new Date(t), y = new Date(legs.depart).getFullYear();
+  const day = st.mode === 'done' ? 25 : d.getFullYear() < y || d.getMonth() < 11 ? 1 : Math.min(24, d.getDate());
+  const minute = Math.floor(t / 60e3);
+  const key = st.mode + day + ':' + minute;
+  if (key === newsKey) return;
+  newsKey = key;
+  $('newsDate').textContent = d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
+  // progress bars
+  const dec = (minute * 60e3 - new Date(y, 11, 1)) / 864e5 + 1; // fractional day of December
+  const total = stops.length ? stops[stops.length - 1].presents : 0;
+  const bars = $('newsBars'); bars.textContent = '';
+  bars.hidden = st.mode === 'done';
+  for (const j of JOBS) {
+    const f = Math.max(0, Math.min(1, (dec - j.from) / (j.to - j.from)));
+    let val;
+    if (j.key === 'list') val = f >= 1 ? 'Checked twice!' : f >= 0.5 ? 'Checked once!' : Math.floor(f * 200) + '%';
+    else if (j.key === 'loaded') val = Math.floor(f * 100) + '%';
+    else val = (Math.floor(total * f / 1000) * 1000).toLocaleString('en-US');
+    const row = document.createElement('div'); row.className = 'bar';
+    const lab = document.createElement('span'); lab.textContent = j.label;
+    const v = document.createElement('b'); v.textContent = val;
+    const track = document.createElement('i'); const fill = document.createElement('u'); fill.style.width = (f * 100).toFixed(1) + '%';
+    track.append(fill); row.append(lab, v, track); bars.append(row);
+  }
+  // what everyone is up to today
+  const items = $('newsItems'); items.textContent = '';
+  const lines = NEWS[day];
+  ['elves', 'santa', 'reindeer'].forEach((kind, i) => {
+    const row = document.createElement('div'); row.className = 'item';
+    const txt = document.createElement('div');
+    const h = document.createElement('b'); h.textContent = kind === 'elves' ? 'THE ELVES' : kind === 'santa' ? 'SANTA' : 'THE REINDEER';
+    const p = document.createElement('span'); p.textContent = lines[i];
+    txt.append(h, p); row.append(iconFor(kind), txt); items.append(row);
+  });
+}
+$('newsHide').onclick = () => { newsOpen = !newsOpen; $('newsBody').hidden = !newsOpen; $('newsHide').textContent = newsOpen ? 'HIDE' : 'SHOW'; focusAt = 0; };
+
 /* ---------------- loop ---------------- */
-let lastSt = null, lastPop = 0;
+let lastSt = null, lastPop = 0, santaOff = { x: 0, y: 0 };
 function frame(now) {
   stepAnim(now);
   const t = simNow();
-  if (follow && lastSt) {
-    const [x, y] = merc(lastSt.lat, lastSt.lon);
-    const dx = ((x - cam.x + 1.5) % 1) - 0.5;
-    if (!anim) { cam.x += dx * 0.12; cam.y += (y - cam.y) * 0.12; }
+  if (follow && lastSt && !anim) {
+    const g = santaCam(cam.s);
+    const dx = ((g.x - cam.x + 1.5) % 1) - 0.5;
+    cam.x += dx * 0.12; cam.y += (g.y - cam.y) * 0.12;
   }
   clampCam();
   renderBase();
@@ -458,8 +564,9 @@ function frame(now) {
   ctx.drawImage(base, 0, 0, base.width * B, base.height * B);
   const first = !lastSt;
   lastSt = drawOverlays(t, now);
-  if (first && Math.abs(cam.s - W) > 2) { Object.assign(cam, worldView()); baseKey = ''; }
+  if (first) { setFollow(true); cam.s = defaultZoom(); Object.assign(cam, santaCam(cam.s)); clampCam(); baseKey = ''; }
   setHud(lastSt, t);
+  updateNews(lastSt, t);
   syncTest(t);
   if (popCity && now - lastPop > 500) { lastPop = now; fillCity(t); }
   requestAnimationFrame(frame);
@@ -526,9 +633,8 @@ addEventListener('keydown', e => {
 });
 
 $('btnSanta').onclick = () => {
-  const [x, y] = merc(lastSt.lat, lastSt.lon);
   setFollow(true);
-  flyTo({ x, y, s: Math.max(cam.s, W * 5) });
+  flyTo(santaCam(Math.max(cam.s, defaultZoom())));
 };
 $('btnHome').onclick = () => {
   if (!home) { openModal(); return; }
@@ -573,7 +679,7 @@ $('homeForm').onsubmit = async e => {
   setFollow(false);
   const [x, y] = merc(home.lat, home.lon);
   flyTo({ x, y, s: W * 10 }, 1600);
-  anim.then = () => setTimeout(() => flyTo(worldView(), 1800), 1500);
+  anim.then = () => setTimeout(() => { setFollow(true); flyTo(santaCam(defaultZoom()), 1800); }, 1800);
 };
 
 /* ---------------- city details ---------------- */

@@ -90,3 +90,24 @@ button.small { font-size: 10px; background: #94b0c2; box-shadow: inset -4px -4px
 #tJumps, #tSpeeds { justify-content: flex-start !important; }
 @media (min-width: 1400px) { #cityPop h2 { font-size: 18px; } #popBody { font-size: 12px; } #cityPop { width: 440px; top: 120px; } }
 @media (max-width: 600px) { #cityPop { top: auto; bottom: 120px; } #testPanel { bottom: 120px; } }
+
+#news { position: fixed; right: 12px; top: 110px; width: min(380px, calc(100vw - 24px)); font-size: 10px; max-height: calc(100vh - 220px); overflow-y: auto; }
+#news .trow { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+#news .trow b { color: #ffcd75; font-size: 12px; }
+#news .trow button { padding: 6px 8px; font-size: 9px; min-width: 0; }
+#newsDate { color: #94b0c2; margin: 10px 0 12px; font-size: 9px; }
+#newsBars .bar { display: grid; grid-template-columns: 1fr auto; gap: 6px; margin-bottom: 12px; }
+#newsBars .bar span { font-size: 9px; }
+#newsBars .bar b { font-size: 9px; color: #a7f070; font-weight: normal; }
+#newsBars .bar i { grid-column: 1 / -1; display: block; height: 12px; background: #333c57; border: 3px solid #f4f4f4; }
+#newsBars .bar u { display: block; height: 100%; background: repeating-linear-gradient(90deg, #b13e53 0 8px, #f4f4f4 8px 16px); }
+#newsToday { color: #ffcd75; margin: 16px 0 10px; font-size: 10px; }
+#newsItems .item { display: flex; gap: 10px; align-items: center; margin-bottom: 10px; }
+#newsItems canvas { flex: none; image-rendering: pixelated; }
+#newsItems b { display: block; color: #73eff7; font-weight: normal; font-size: 9px; margin-bottom: 4px; }
+#newsItems span { font-size: 9px; line-height: 1.6; }
+@media (min-width: 1400px) { #news { width: 460px; font-size: 13px; } #newsBars .bar span, #newsBars .bar b, #newsItems b, #newsItems span, #newsDate { font-size: 12px; } #news .trow b { font-size: 15px; } }
+@media (max-width: 600px) {
+  #news { top: auto; bottom: 128px; left: 12px; right: 12px; width: auto; max-height: 34vh; }
+  #newsItems canvas { width: 30px; height: auto; }
+}
