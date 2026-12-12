@@ -7,8 +7,9 @@
  *              ?speed=N     run the clock N times faster (with ?time)
  */
 
-const NORTH_POLE = { lat: 72, lon: -160 };
-const LAT_TOP = 82, LAT_BOT = -64;
+const NORTH_POLE = { lat: 79, lon: -160 };
+const ICE_LAT = 74; // the Arctic Ocean is frozen north of about here
+const LAT_TOP = 86, LAT_BOT = -64;
 const DEPART_LEAD = 45 * 60e3;   // leaves the pole 45 min before the first stop
 const RETURN_TIME = 60 * 60e3;   // flight home after the last stop
 const TIER_ZOOM = { 1: 0, 2: 2.2, 3: 4 };     // how far you must zoom in before a city appears
@@ -33,7 +34,7 @@ const merc = (lat, lon) => {
   lat = Math.max(-85, Math.min(85, lat));
   return [(lon + 180) / 360, 0.5 - Math.log(Math.tan(Math.PI / 4 + lat * Math.PI / 360)) / (2 * Math.PI)];
 };
-const Y_TOP = merc(LAT_TOP, 0)[1], Y_BOT = merc(LAT_BOT, 0)[1], Y_POLEVIEW = merc(80, 0)[1];
+const Y_TOP = merc(LAT_TOP, 0)[1], Y_BOT = merc(LAT_BOT, 0)[1], Y_POLEVIEW = merc(86, 0)[1];
 
 /* ---------------- clock ---------------- */
 const params = new URLSearchParams(location.search);
@@ -167,7 +168,7 @@ function worldView() {
   const s = Math.max(W, Math.min(H * 0.55, W * 2));
   let x = 0.5;
   if (s > W * 1.05 && lastSt) x = merc(lastSt.lat, lastSt.lon)[0];
-  return { x, y: merc(78, 0)[1] + H / 2 / s, s };
+  return { x, y: merc(83, 0)[1] + H / 2 / s, s };
 }
 function flyTo(target, dur = 1200) {
   const dx = ((target.x - cam.x + 1.5) % 1) - 0.5;
@@ -264,6 +265,14 @@ function renderBase() {
   const lat = new Float32Array(bh), lon = new Float32Array(bw);
   for (let y = 0; y < bh; y++) { const yw = (y + oy + 0.5) / k; lat[y] = Math.atan(Math.sinh(Math.PI * (1 - 2 * yw))) * 180 / Math.PI; }
   for (let x = 0; x < bw; x++) { const xw = (x + ox + 0.5) / k; lon[x] = (((xw % 1) + 1) % 1) * 360 - 180; }
+  // Arctic sea ice: a ragged frozen cap, treated as land so it gets a coastline
+  if (lat[0] > ICE_LAT - 3) {
+    for (let x = 0; x < bw; x++) {
+      const lo = lon[x];
+      const edge = ICE_LAT + Math.sin(lo * 0.11) * 1.6 + Math.sin(lo * 0.37 + 1) * 0.8 + (hash(Math.floor(lo * 2) + 5000, 17) % 100) / 100 * 0.9;
+      for (let y = 0; y < bh && lat[y] > edge - 0.01; y++) if (lat[y] > edge) land[y * bw + x] = 1;
+    }
+  }
   const deep = C.d, shallow = C.b, wave = C.b, foam = C.c;
   for (let y = 0; y < bh; y++) {
     const gy = y + oy;
