@@ -28,9 +28,10 @@ const NEWS = {
   25: ['Sleeping in after the big night.', 'Napping by the fire with a cup of cocoa.', 'Snoozing in the stable. Great job, team!'],
 };
 // When each job happens (day of December, fractional days allowed), for the progress bars.
+// A bar is full from the start of its "to" day, so "to" must be the day NEWS says the job is finished.
 const JOBS = [
-  { key: 'list', label: 'Checking the list', from: 4, to: 12 },
+  { key: 'list', label: 'Checking the list', from: 5, to: 11 },
   { key: 'made', label: 'Toys made', from: 1, to: 17 },
-  { key: 'wrapped', label: 'Presents wrapped', from: 17, to: 22.75 },
-  { key: 'loaded', label: 'Sleigh loaded', from: 22.75, to: 24.2 },
+  { key: 'wrapped', label: 'Presents wrapped', from: 17, to: 22 },
+  { key: 'loaded', label: 'Sleigh loaded', from: 22, to: 24 },
 ];
