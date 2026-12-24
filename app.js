@@ -505,7 +505,8 @@ function drawOverlays(t, now) {
 }
 
 /* ---------------- HUD ---------------- */
-const placeName = S => [S.name, S.admin, S.country].filter(Boolean).join(', ');
+// Skip the state when the name already ends with it (Washington DC).
+const placeName = S => [S.name, S.name.endsWith(' ' + S.admin) ? '' : S.admin, S.country].filter(Boolean).join(', ');
 let lastHud = '';
 function setHud(st, t) {
   let a, b = '', next = '';
