@@ -48,7 +48,7 @@ const pre = (o, i) => i ? D[o[i - 1]] : D0;
 let best = null, bestLen = 1e12;
 for (let run = 0; run < 6; run++) { // simulated annealing: reverse or move a piece of one zone's path
   const o = rest.map((_, i) => i), n = o.length, N = 1.5e6;
-  for (let it = 0; it < N; it++) {
+  for (let it = 0; n && it < N; it++) {
     const temp = 1500 * Math.pow(0.002, it / N);
     const i = Math.floor(rnd() * n), j = i + Math.floor(rnd() * (end[i] - i + 1));
     if (i === j) continue;
@@ -103,6 +103,16 @@ stops.forEach((s, i) => {
   s.utc = iso(t[i]); s.leave = iso(i + 1 < t.length ? t[i + 1] - fly[i] : t[i] + MIN_STAY * MIN);
   delete s.zone;
 });
+
+// A town whose stop comes outside its own night goes to the nearest stop that doesn't.
+for (const w of towns) {
+  const m = midnight(w.tz), from = m + (NA.has(w.cc) ? 60 : 0) * MIN, to = m + 240 * MIN;
+  const inTime = s => Date.parse(s.utc) >= from && Date.parse(s.utc) <= to;
+  if (inTime(stops[w.via])) continue;
+  const near = stops.filter(inTime);
+  if (!near.length) throw new Error('no stop at the right time for ' + w.name);
+  w.via = stops.indexOf(near.reduce((a, b) => dist(w, b) < dist(w, a) ? b : a));
+}
 
 const lines = a => a.map(x => JSON.stringify(x)).join(',\n');
 fs.writeFileSync(FILE, `{"stops":[\n${lines(stops)}\n],"towns":[\n${lines(towns)}\n]}\n`);
