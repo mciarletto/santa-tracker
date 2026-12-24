@@ -508,22 +508,22 @@ function drawOverlays(t, now) {
 const placeName = S => [S.name, S.admin, S.country].filter(Boolean).join(', ');
 let lastHud = '';
 function setHud(st, t) {
-  let a, b = '';
+  let a, b = '', next = '';
   const place = i => placeName(stops[i]);
   switch (st.mode) {
     case 'pole': a = 'SANTA IS AT THE NORTH POLE'; b = sleepsText(t); break;
-    case 'takeoff': a = 'SANTA HAS TAKEN OFF!'; b = `Next stop: ${place(0)}`; break;
-    case 'deliver': a = 'DELIVERING PRESENTS IN'; b = place(st.at); break;
-    case 'fly': a = 'SANTA IS FLYING'; b = `Next stop: ${place(st.to)}`; break;
-    case 'return': a = 'ALL DONE! HEADING HOME'; b = 'Back to the North Pole'; break;
+    case 'takeoff': a = 'SANTA HAS TAKEN OFF!'; next = place(0); break;
+    case 'deliver': a = 'DELIVERING PRESENTS IN'; b = place(st.at); next = st.at + 1 < stops.length ? place(st.at + 1) : 'the North Pole'; break;
+    case 'fly': a = 'SANTA IS FLYING'; next = place(st.to); break;
+    case 'return': a = 'ALL DONE! HEADING HOME'; next = 'the North Pole'; break;
     default: a = 'SANTA IS BACK HOME'; b = 'Merry Christmas!';
   }
   const clock = new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   const delivered = st.visited ? stops[st.visited - 1].presents : 0;
-  const key = a + b + clock + delivered;
+  const key = a + b + next + clock + delivered;
   if (key === lastHud) return;
   lastHud = key;
-  $('statusLine').textContent = a; $('subLine').textContent = b; $('clock').textContent = clock;
+  $('statusLine').textContent = a; $('subLine').textContent = b; $('nextLine').textContent = next && `Next stop: ${next}`; $('clock').textContent = clock;
   $('presents').textContent = delivered.toLocaleString('en-US');
   $('presentLine').hidden = st.mode === 'pole' || st.mode === 'takeoff';
 }
@@ -604,7 +604,14 @@ function frame(now) {
   lastSt = drawOverlays(t, now);
   setHud(lastSt, t);
   updateNews(lastSt, t);
-  if (first) { layoutPanels(); focusCache = null; Object.assign(cam, home ? homeCam(homeZoom()) : worldView()); clampCam(); baseKey = ''; }
+  if (first) {
+    // Open on Santa while he's out; otherwise on your house, or the whole world.
+    layoutPanels(); focusCache = null;
+    const out = lastSt.mode !== 'pole' && lastSt.mode !== 'done';
+    if (out) setFollow(true);
+    Object.assign(cam, out ? santaCam(defaultZoom()) : home ? homeCam(homeZoom()) : worldView());
+    clampCam(); baseKey = '';
+  }
   syncTest(t);
   if (popCity && now - lastPop > 500) { lastPop = now; fillCity(t); }
   requestAnimationFrame(frame);

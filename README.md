@@ -7,6 +7,9 @@ at least 3 minutes at each. Every stop is between midnight and 4 AM local time, 
 1 AM local. 640 smaller towns appear as you zoom in and get their presents when Santa visits the nearest stop.
 The presents counter only goes up when he finishes a stop.
 
+While he's out, the page opens on Santa and follows him, and the status box shows his next stop. The rest of the
+year it opens on your house, or the whole world if you haven't set one.
+
 ## Before Christmas Eve
 Santa waits at the North Pole workshop with his elves. The North Pole News panel shows the list checking,
 toys made, presents wrapped and sleigh loading progress for the date, plus what the elves, Santa and the
