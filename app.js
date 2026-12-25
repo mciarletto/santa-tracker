@@ -438,7 +438,8 @@ function drawOverlays(t, now) {
   // The part of the picture the camera should center: Santa's team, plus the workshop while he's home.
   let vx0 = sbox[0], vx1 = sbox[0] + sbox[2], vy0 = sbox[1], vy1 = sbox[1] + sbox[3];
   if (st.mode === 'pole' || st.mode === 'done') { vx1 = Math.max(vx1, poleX + 4 * B * psc); vy0 = Math.min(vy0, shopBox[1]); }
-  santaOff = { x: (vx0 + vx1) / 2 - ssx, y: (vy0 + vy1) / 2 - ssy };
+  // Leave the idle bob out, or the whole map bobs with him while the camera follows.
+  santaOff = { x: (vx0 + vx1) / 2 - ssx, y: (vy0 + vy1) / 2 - bob - ssy };
 
   // Landmarks, then city markers
   const vis = [];
